@@ -179,8 +179,16 @@ noise.
   call for all CLIs (`command -v claude codex copilot agy; echo <marker>`) —
   only a reply containing the marker counts as an answer. A WSL shell tab is
   `wsl.exe --cd <dir>`. WSL only sees local drives under /mnt; a cwd on a
-  network drive (G:, X: ... here) cannot be entered from WSL. `agy` has no account switching on purpose: verified that it
-  keys its config off USERPROFILE (`~/.gemini`) but keeps its sign-in in one
-  fixed Windows Credential Manager entry, `gemini:antigravity`; with an empty
-  USERPROFILE it is still signed in. A per-account folder therefore cannot
-  switch its account.
+  network drive (G:, X: ... here) cannot be entered from WSL.
+- Antigravity (`agy`) multi-account (`agy-accounts.ts`): `agy` keys its
+  sign-in off one fixed Windows Credential Manager entry (`gemini:antigravity`)
+  rather than a per-process env var. Baguette supports switchable multi-account
+  by snapshotting/restoring that entry via `advapi32.dll` (`CredRead`/`CredWrite`/
+  `CredDelete`), DPAPI-encrypted through Electron `safeStorage` under
+  `userData/accounts/antigravity/<slot>/cred.enc` (serialized queue; one active
+  account at a time).
+- AI Scheduled Jobs (`scheduler.ts`) and Official Antigravity Remote Control
+  (`agy-remote.ts`): jobs persist to `userData/schedules.json` (`once` /
+  `interval` / `daily` / 5-field `cron`); peer-created jobs persist `createdBy`
+  and re-check pairing + `allowWrite` before every execution. `agy-remote.ts`
+  wraps `agy remote-control status|start|stop` with strict argv arrays.
