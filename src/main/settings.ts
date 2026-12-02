@@ -6,9 +6,19 @@ import type { Account, AccountProvider, AppSettings, LaunchAtLoginState, Session
 import {
   ACCOUNT_PROVIDERS,
   AUTO_APPROVE_PROVIDERS,
+  BACKGROUND_BLUR_DEFAULT,
+  BACKGROUND_BLUR_MAX,
+  BACKGROUND_BLUR_MIN,
+  BACKGROUND_OPACITY_DEFAULT,
+  BACKGROUND_OPACITY_MAX,
+  BACKGROUND_OPACITY_MIN,
   PROVIDERS,
   isAccountProvider,
   isRuntimePref,
+  isTerminalTheme,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN
@@ -59,13 +69,28 @@ function defaults(): AppSettings {
     notifyOnAttention: true,
     agentBridge: true,
     terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
+    terminalFontFamily: '',
+    terminalTheme: 'github-dark',
+    backgroundImage: '',
+    backgroundOpacity: BACKGROUND_OPACITY_DEFAULT,
+    backgroundBlur: BACKGROUND_BLUR_DEFAULT,
     checkUpdatesOnLaunch: true,
     runtimePrefs: {},
     autoApprove: {},
     // Off until the user turns it on: it opens a port to the whole LAN.
     lanEnabled: false,
-    lanDeviceName: ''
+    lanDeviceName: '',
+    // A fresh install: the wizard opens on first launch.
+    setupCompleted: false,
+    sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+    sidebarCollapsed: false
   }
+}
+
+/** Clamp to SIDEBAR_WIDTH_MIN..MAX; anything non-numeric falls back to the default. */
+export function clampSidebarWidth(value: unknown): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : SIDEBAR_WIDTH_DEFAULT
+  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, n))
 }
 
 /** A device name as shown to other PCs: one line, bounded. */
@@ -77,6 +102,29 @@ function cleanDeviceName(value: unknown): string {
 function clampFontSize(value: unknown): number {
   const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : TERMINAL_FONT_SIZE_DEFAULT
   return Math.min(TERMINAL_FONT_SIZE_MAX, Math.max(TERMINAL_FONT_SIZE_MIN, n))
+}
+
+function cleanFontFamily(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\x00-\x1f]/g, '').trim().slice(0, 120)
+}
+
+function cleanBackgroundImage(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const s = value.trim()
+  if (!s || s.length > 1000 || s.includes('\0')) return ''
+  return s
+}
+
+function clampBgOpacity(value: unknown): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : BACKGROUND_OPACITY_DEFAULT
+  return Math.round(Math.min(BACKGROUND_OPACITY_MAX, Math.max(BACKGROUND_OPACITY_MIN, n)) * 100) / 100
+}
+
+function clampBgBlur(value: unknown): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : BACKGROUND_BLUR_DEFAULT
+  return Math.min(BACKGROUND_BLUR_MAX, Math.max(BACKGROUND_BLUR_MIN, n))
 }
 
 /**
@@ -155,14 +203,26 @@ function load(): AppSettings {
       notifyOnAttention: parsed.notifyOnAttention ?? true,
       agentBridge: parsed.agentBridge ?? true,
       terminalFontSize: clampFontSize(parsed.terminalFontSize),
+      terminalFontFamily: cleanFontFamily(parsed.terminalFontFamily),
+      terminalTheme: isTerminalTheme(parsed.terminalTheme) ? parsed.terminalTheme : 'github-dark',
+      backgroundImage: cleanBackgroundImage(parsed.backgroundImage),
+      backgroundOpacity: clampBgOpacity(parsed.backgroundOpacity),
+      backgroundBlur: clampBgBlur(parsed.backgroundBlur),
       runtimePrefs: normalizeRuntimePrefs(parsed.runtimePrefs),
       checkUpdatesOnLaunch: parsed.checkUpdatesOnLaunch ?? true,
       autoApprove: normalizeAutoApprove(parsed.autoApprove),
       lanEnabled: parsed.lanEnabled === true,
-      lanDeviceName: cleanDeviceName(parsed.lanDeviceName)
+      lanDeviceName: cleanDeviceName(parsed.lanDeviceName),
+      // Absent = a settings file from before the wizard existed: that user
+      // has been using the app already, so don't put the wizard in their way.
+      setupCompleted: parsed.setupCompleted === undefined ? true : parsed.setupCompleted === true,
+      sidebarWidth: clampSidebarWidth(parsed.sidebarWidth),
+      sidebarCollapsed: parsed.sidebarCollapsed === true
     }
   } catch {
-    cache = defaults()
+    // No file is a fresh install (wizard on). A file that exists but can't be
+    // read belongs to someone who has used the app; don't greet them with it.
+    cache = { ...defaults(), setupCompleted: existsSync(settingsPath()) }
   }
   return cache
 }
@@ -200,9 +260,19 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   if (typeof patch?.notifyOnAttention === 'boolean') next.notifyOnAttention = patch.notifyOnAttention
   if (typeof patch?.agentBridge === 'boolean') next.agentBridge = patch.agentBridge
   if (typeof patch?.terminalFontSize === 'number') next.terminalFontSize = clampFontSize(patch.terminalFontSize)
+  if (typeof patch?.terminalFontFamily === 'string') next.terminalFontFamily = cleanFontFamily(patch.terminalFontFamily)
+  if (patch?.terminalTheme !== undefined && isTerminalTheme(patch.terminalTheme)) {
+    next.terminalTheme = patch.terminalTheme
+  }
+  if (typeof patch?.backgroundImage === 'string') next.backgroundImage = cleanBackgroundImage(patch.backgroundImage)
+  if (typeof patch?.backgroundOpacity === 'number') next.backgroundOpacity = clampBgOpacity(patch.backgroundOpacity)
+  if (typeof patch?.backgroundBlur === 'number') next.backgroundBlur = clampBgBlur(patch.backgroundBlur)
   if (typeof patch?.checkUpdatesOnLaunch === 'boolean') next.checkUpdatesOnLaunch = patch.checkUpdatesOnLaunch
   if (typeof patch?.lanEnabled === 'boolean') next.lanEnabled = patch.lanEnabled
   if (typeof patch?.lanDeviceName === 'string') next.lanDeviceName = cleanDeviceName(patch.lanDeviceName)
+  if (typeof patch?.setupCompleted === 'boolean') next.setupCompleted = patch.setupCompleted
+  if (typeof patch?.sidebarWidth === 'number') next.sidebarWidth = clampSidebarWidth(patch.sidebarWidth)
+  if (typeof patch?.sidebarCollapsed === 'boolean') next.sidebarCollapsed = patch.sidebarCollapsed
   if (patch?.currentAccountId === null || typeof patch?.currentAccountId === 'string') {
     next.currentAccountId = patch.currentAccountId
   }
@@ -322,6 +392,95 @@ export function resolveAccountDir(
 /** Claude's CLAUDE_CONFIG_DIR for an account selector — see resolveAccountDir. */
 export function resolveClaudeConfigDir(accountId: string | null | undefined): string | undefined {
   return resolveAccountDir('claude', accountId)
+}
+
+// ---- Accounts and groups by name, for the agent bridge -----------------------
+//
+// An AI names things the way the user does ("科研", "個人帳號"), not by id, so
+// the bridge resolves those selectors here. Exact id first, then the label
+// case-insensitively; one CLI's accounts are never matched for another.
+
+const DEFAULT_ACCOUNT_LABEL = '預設帳號'
+
+/** `{ id: null }` is the CLI's own default account; null = no such account. */
+export function resolveAccountSelector(
+  provider: AccountProvider,
+  selector: string
+): { id: string | null; label: string } | null {
+  const want = selector.trim()
+  if (want === '' || want.toLowerCase() === 'default' || want === '預設' || want === DEFAULT_ACCOUNT_LABEL) {
+    return { id: null, label: DEFAULT_ACCOUNT_LABEL }
+  }
+  const mine = load().accounts.filter((a) => a.provider === provider)
+  const hit = mine.find((a) => a.id === want) ?? mine.find((a) => a.label.toLowerCase() === want.toLowerCase())
+  return hit ? { id: hit.id, label: hit.label } : null
+}
+
+export interface AccountSummary {
+  /** Account.id, or 'default' for the CLI's own default dir. */
+  id: string
+  label: string
+  current: boolean
+}
+
+/** Every CLI's accounts (its default included) and which one new tabs use. */
+export function listAccountsSummary(): Record<AccountProvider, { current: string; accounts: AccountSummary[] }> {
+  const s = load()
+  const out = {} as Record<AccountProvider, { current: string; accounts: AccountSummary[] }>
+  for (const p of ACCOUNT_PROVIDERS) {
+    const cur = currentAccountFor(p) ?? 'default'
+    const accounts: AccountSummary[] = [
+      { id: 'default', label: DEFAULT_ACCOUNT_LABEL, current: cur === 'default' },
+      ...s.accounts.filter((a) => a.provider === p).map((a) => ({ id: a.id, label: a.label, current: a.id === cur }))
+    ]
+    out[p] = { current: cur, accounts }
+  }
+  return out
+}
+
+/** A group by exact id, else by name (case-insensitive). */
+export function findGroup(selector: string): SessionGroup | undefined {
+  const want = selector.trim()
+  const groups = load().groups
+  return groups.find((g) => g.id === want) ?? groups.find((g) => g.name.toLowerCase() === want.toLowerCase())
+}
+
+/** A group's name as stored: one line, bounded. */
+function cleanGroupName(name: string): string {
+  return name.replace(/\s+/g, ' ').trim().slice(0, 40)
+}
+
+/** New group bound to a Claude account ('default' for the built-in one). */
+export function createGroup(name: string, accountId = 'default'): SessionGroup {
+  const label = cleanGroupName(name)
+  if (!label) throw new Error('group name is empty')
+  const s = load()
+  // Same id scheme as the renderer's addGroup, made unique against a burst.
+  let id = `g${Date.now().toString(36)}`
+  while (s.groups.some((g) => g.id === id)) id = `${id}x`
+  const group: SessionGroup = { id, name: label, accountId: accountId || 'default' }
+  persist({ ...s, groups: [...s.groups, group] })
+  return group
+}
+
+/** Rename a group and/or rebind its account; null when there is no such group. */
+export function editGroup(id: string, patch: { name?: string; accountId?: string }): SessionGroup | null {
+  const s = load()
+  const g = s.groups.find((x) => x.id === id)
+  if (!g) return null
+  const name = patch.name !== undefined ? cleanGroupName(patch.name) : g.name
+  if (!name) throw new Error('group name is empty')
+  const next: SessionGroup = { ...g, name, accountId: patch.accountId ?? g.accountId }
+  persist({ ...s, groups: s.groups.map((x) => (x.id === id ? next : x)) })
+  return next
+}
+
+/** Drop a group from settings (its tabs are re-filed by the renderer). */
+export function deleteGroup(id: string): boolean {
+  const s = load()
+  if (!s.groups.some((g) => g.id === id)) return false
+  persist({ ...s, groups: s.groups.filter((g) => g.id !== id) })
+  return true
 }
 
 // ---- Launch at login -----------------------------------------------------

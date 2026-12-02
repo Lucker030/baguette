@@ -4,11 +4,12 @@ type View = ReturnType<typeof useApp.getState>['view']
 
 interface NavItem {
   view: View
+  icon: string
   label: string
 }
 
 /**
- * The "Add-ons" nav block plus the settings row. Purely a view switcher —
+ * The secondary nav block plus the settings row. Purely a view switcher —
  * adding a library screen is one entry in `ITEMS` rather than another
  * copy-pasted button.
  *
@@ -17,10 +18,9 @@ interface NavItem {
  * nothing and eventually push 設定 off the bottom of the sidebar.
  */
 const ITEMS: NavItem[] = [
-  { view: 'devices', label: '內網裝置' },
-  { view: 'knowledge', label: '知識庫' },
-  { view: 'hooks', label: 'Hook 庫' },
-  { view: 'skills', label: 'Skills 庫' }
+  { view: 'skills', icon: '◈', label: 'Skills 庫' },
+  { view: 'schedules', icon: '◷', label: '排程工作' },
+  { view: 'devices', icon: '⇄', label: '內網裝置' }
 ]
 
 export function AddonNav({ currentAccount }: { currentAccount: string }): JSX.Element {
@@ -28,23 +28,23 @@ export function AddonNav({ currentAccount }: { currentAccount: string }): JSX.El
   const updateAvailable = useApp((s) => s.update?.latestVersion ?? null)
 
   const rowClass = (active: boolean): string =>
-    `flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm transition-colors ${
-      active ? 'bg-bg-hover text-txt-base' : 'text-txt-dim hover:bg-bg-elev'
+    `flex w-full items-center gap-2 rounded-md border-l-2 px-2 py-2 text-left text-sm transition-colors ${
+      active
+        ? 'border-copilot bg-bg-elev text-txt-base font-medium'
+        : 'border-transparent text-txt-dim hover:bg-bg-elev hover:text-txt-base'
     }`
 
   return (
     <>
-      <div className="flex min-h-0 shrink-0 flex-col" style={{ maxHeight: '45%' }}>
-        <div className="shrink-0 border-t border-line px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-txt-dim">
-          Add-ons
-        </div>
-        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
+      <div className="flex min-h-0 shrink-0 flex-col border-t border-line" style={{ maxHeight: '45%' }}>
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
           {ITEMS.map((item) => (
             <button
               key={item.view}
               onClick={() => setView(item.view)}
               className={rowClass(view === item.view)}
             >
+              <span className="w-4 shrink-0 text-center text-xs opacity-80">{item.icon}</span>
               <span className="flex-1 truncate">{item.label}</span>
             </button>
           ))}
@@ -60,6 +60,7 @@ export function AddonNav({ currentAccount }: { currentAccount: string }): JSX.El
           className={rowClass(view === 'settings')}
           title="設定"
         >
+          <span className="w-4 shrink-0 text-center text-xs opacity-80">⚙</span>
           <span className="flex-1 truncate text-left">設定</span>
           {updateAvailable && (
             <span

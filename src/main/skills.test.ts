@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,9 +17,10 @@ vi.mock('node:os', async (importOriginal) => {
 })
 
 const skillsRoot = (): string => join(home, '.claude', 'skills')
+const sharedRoot = (): string => join(home, '.agents', 'skills')
 
-function writeSkill(name: string, skillMd: string | null): void {
-  const dir = join(skillsRoot(), name)
+function writeSkill(name: string, skillMd: string | null, root = skillsRoot()): void {
+  const dir = join(root, name)
   mkdirSync(dir, { recursive: true })
   if (skillMd !== null) writeFileSync(join(dir, 'SKILL.md'), skillMd, 'utf8')
 }
@@ -105,12 +106,104 @@ describe('listSkills', () => {
   })
 })
 
+describe('listSkills across roots', () => {
+  it('lists ~/.agents/skills first and hides its distributed copy in ~/.claude/skills', async () => {
+    writeSkill('shared', '---\nname: Shared\ndescription: from agents\n---\n', sharedRoot())
+    writeSkill('shared', '---\nname: Shared\ndescription: the copy\n---\n')
+    writeSkill('claude-only', '---\nname: Claude Only\ndescription: local\n---\n')
+    writeSkill('synced', '---\nname: Synced\n---\n')
+    writeSkill('.hidden', '---\nname: Hidden\n---\n', sharedRoot())
+
+    const { listSkills } = await import('./skills')
+    const list = listSkills()
+    expect(list.map((s) => s.name)).toEqual(['Claude Only', 'Shared'])
+    const shared = list.find((s) => s.name === 'Shared')!
+    expect(shared.description).toBe('from agents')
+    expect(shared.path).toBe(join(sharedRoot(), 'shared'))
+    expect(shared.source).toContain('.agents')
+  })
+
+  it('adds a project root after the home roots', async () => {
+    const project = join(home, 'proj')
+    writeSkill('proj-skill', '---\nname: Proj\n---\n', join(project, '.claude', 'skills'))
+
+    const { listSkills } = await import('./skills')
+    const [skill] = listSkills(project)
+    expect(skill.name).toBe('Proj')
+    expect(skill.source).toContain('專案')
+  })
+})
+
+describe('readSkill / saveSkill / deleteSkill', () => {
+  it('reads, saves and deletes a shared skill', async () => {
+    writeSkill('demo', '---\nname: Demo\ndescription: d\n---\nbody', sharedRoot())
+    const dir = join(sharedRoot(), 'demo')
+
+    const { readSkill, saveSkill, deleteSkill } = await import('./skills')
+    const d = readSkill(dir)
+    expect(d.content).toContain('body')
+    expect(d.editable).toBe(true)
+    expect(d.deletable).toBe(true)
+
+    const saved = saveSkill(dir, '---\nname: Demo2\ndescription: new\n---\n')
+    expect(saved.name).toBe('Demo2')
+    expect(readFileSync(join(dir, 'SKILL.md'), 'utf8')).toContain('Demo2')
+
+    deleteSkill(dir)
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  it('edits a project skill but refuses to delete it', async () => {
+    const project = join(home, 'proj')
+    writeSkill('p', '---\nname: P\n---\n', join(project, '.claude', 'skills'))
+    const dir = join(project, '.claude', 'skills', 'p')
+
+    const { readSkill, deleteSkill } = await import('./skills')
+    expect(readSkill(dir, project).deletable).toBe(false)
+    expect(() => deleteSkill(dir)).toThrow()
+    expect(existsSync(dir)).toBe(true)
+  })
+
+  it('rejects paths outside the skill roots, the roots themselves, and traversal', async () => {
+    writeSkill('demo', '---\nname: Demo\n---\n', sharedRoot())
+    mkdirSync(join(home, 'elsewhere'), { recursive: true })
+    writeFileSync(join(home, 'elsewhere', 'SKILL.md'), 'x')
+
+    const { readSkill, saveSkill, deleteSkill } = await import('./skills')
+    expect(() => readSkill(join(home, 'elsewhere'))).toThrow()
+    expect(() => readSkill(join(sharedRoot(), '..', '..', 'elsewhere'))).toThrow()
+    expect(() => saveSkill(join(sharedRoot(), 'demo', '..', '..', 'elsewhere'), 'x')).toThrow()
+    expect(() => deleteSkill(sharedRoot())).toThrow()
+    expect(() => deleteSkill(join(sharedRoot(), 'demo', 'nested'))).toThrow()
+    expect(() => deleteSkill(join(skillsRoot(), 'synced'))).toThrow()
+    expect(() => saveSkill(join(sharedRoot(), 'demo'), 'x'.repeat(1024 * 1024 + 1))).toThrow()
+    expect(existsSync(join(sharedRoot(), 'demo'))).toBe(true)
+    expect(existsSync(sharedRoot())).toBe(true)
+  })
+
+  it('refuses a linked skill folder', async () => {
+    mkdirSync(join(home, 'target'), { recursive: true })
+    writeFileSync(join(home, 'target', 'SKILL.md'), 'x')
+    mkdirSync(sharedRoot(), { recursive: true })
+    try {
+      symlinkSync(join(home, 'target'), join(sharedRoot(), 'linked'), 'junction')
+    } catch {
+      return // no permission to make links here
+    }
+    const { readSkill, deleteSkill } = await import('./skills')
+    expect(() => readSkill(join(sharedRoot(), 'linked'))).toThrow()
+    expect(() => deleteSkill(join(sharedRoot(), 'linked'))).toThrow()
+    expect(existsSync(join(home, 'target', 'SKILL.md'))).toBe(true)
+  })
+})
+
 describe('createSkill', () => {
   it('writes a SKILL.md with frontmatter under a slugified folder', async () => {
     const { createSkill, listSkills } = await import('./skills')
     const created = createSkill('My New Skill', 'when to use it')
 
-    expect(created.path).toBe(join(skillsRoot(), 'my-new-skill'))
+    // The shared library, so it syncs and is distributed.
+    expect(created.path).toBe(join(sharedRoot(), 'my-new-skill'))
     expect(created.name).toBe('My New Skill')
 
     // Round-trips: what we wrote is what the scanner reads back.
@@ -123,9 +216,17 @@ describe('createSkill', () => {
     writeSkill('taken', '---\nname: Original\ndescription: keep me\n---\n')
 
     const { createSkill, listSkills } = await import('./skills')
-    createSkill('taken', 'the new one')
 
+    const created = createSkill('taken', 'the new one')
+    expect(created.path).toBe(join(sharedRoot(), 'taken-2'))
     const descriptions = listSkills().map((s) => s.description).sort()
     expect(descriptions).toEqual(['keep me', 'the new one'])
+  })
+
+  it('writes the given content as SKILL.md', async () => {
+    const { createSkill } = await import('./skills')
+    const created = createSkill('Custom', 'd', '---\nname: Custom\ndescription: own\n---\nhi')
+    expect(readFileSync(join(created.path, 'SKILL.md'), 'utf8')).toContain('hi')
+    expect(created.description).toBe('own')
   })
 })

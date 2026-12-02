@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SyncCategory } from '../shared/types'
-import { LanSync, nextBase, plan, type Hashes, type SyncPeer } from './lan-sync'
-import { distributeSkills, recordAdapter, skillsAdapter, validateSkill } from './lan-sync-adapters'
+import { LanSync, nextBase, plan, type Hashes, type SyncAdapter, type SyncChange, type SyncPeer } from './lan-sync'
+import { distributeSkills, skillsAdapter, validateSkill } from './lan-sync-adapters'
 
 // The merge rules pinned here are the ones whose failure loses data: an edit
 // overwritten, a deletion that resurrects, or a first sync that deletes.
@@ -45,23 +45,50 @@ describe('nextBase', () => {
 })
 
 // ---- two PCs over in-memory records ----
+//
+// The LanSync protocol doesn't care what an item is, so these runs use a
+// small in-memory record adapter (the JSON-record adapter the app used for
+// 知識庫 / Hook 庫 lived here once; only the test needs it now) and file it
+// under the one category that exists, 'skills'.
 
 interface Rec {
   id: string
   text: string
 }
 
-function memoryStore(initial: Rec[]): { items: Map<string, Rec>; adapter: ReturnType<typeof recordAdapter> } {
+const recHash = (r: unknown): string =>
+  createHash('sha256')
+    .update(JSON.stringify([(r as Rec).id, (r as Rec).text]))
+    .digest('hex')
+
+function memoryStore(initial: Rec[]): { items: Map<string, Rec>; adapter: SyncAdapter } {
   const items = new Map(initial.map((r) => [r.id, r]))
-  const adapter = recordAdapter<Rec>({
-    items: () => [...items.values()],
-    fingerprint: (r) => r,
-    write: (put, remove) => {
-      for (const id of remove) items.delete(id)
-      for (const p of put as Rec[]) items.set(p.id, p)
+  const adapter: SyncAdapter = {
+    batch: 200,
+    async manifest() {
+      const out: Record<string, string> = {}
+      for (const [id, r] of items) out[id] = recHash(r)
+      return out
     },
-    asCopy: (r, id, from) => ({ ...r, id, text: `${r.text} (from ${from})` })
-  })
+    async read(keys) {
+      const out: Record<string, unknown> = {}
+      for (const k of keys) if (items.has(k)) out[k] = items.get(k)
+      return out
+    },
+    async apply(changes: SyncChange[]) {
+      return changes.map((c) => {
+        const now = items.has(c.key) ? recHash(items.get(c.key)) : null
+        if (now !== c.expect) return false
+        if (c.payload === null) items.delete(c.key)
+        else if ((c.payload as Rec).id === c.key) items.set(c.key, c.payload as Rec)
+        else return false
+        return true
+      })
+    },
+    hashOf: recHash,
+    copyKey: (key, from) => `${key}~${from.id.replace(/[^\w]/g, '').slice(0, 6)}`,
+    asCopy: (payload, copyKey, from) => ({ ...(payload as Rec), id: copyKey, text: `${(payload as Rec).text} (from ${from.name})` })
+  }
   return { items, adapter }
 }
 
@@ -75,8 +102,8 @@ function pair(aRecs: Rec[], bRecs: Rec[], aKnowsBTicked = true) {
     id,
     name,
     online: true,
-    mine: { knowledge: mine },
-    theirs: { knowledge: theirs }
+    mine: { skills: mine },
+    theirs: { skills: theirs }
   })
   /** Each PC's own tick, and what each believes the other ticked. */
   const ticks = { a: true, b: true }
@@ -84,12 +111,12 @@ function pair(aRecs: Rec[], bRecs: Rec[], aKnowsBTicked = true) {
   const nodes: Record<string, LanSync> = {}
   const make = (me: 'a' | 'b', store: typeof a): LanSync => {
     const other = me === 'a' ? 'b' : 'a'
-    const adapters = { knowledge: store.adapter, skills: store.adapter, hooks: store.adapter } as Record<SyncCategory, typeof store.adapter>
+    const adapters = { skills: store.adapter }
     return new LanSync({
       myId: () => `id-${me}`,
       peers: () => [peerOf(`id-${other}`, other.toUpperCase(), ticks[me], known[me])],
       setMine: () => {},
-      setTheirs: (_id, flags) => void (known[me] = flags.knowledge === true),
+      setTheirs: (_id, flags) => void (known[me] = flags.skills === true),
       request: (_id, method, params) => nodes[other].serve(`id-${me}`, method, JSON.parse(JSON.stringify(params))),
       adapters,
       bases: { get: (p, c) => bases[me].get(`${p}/${c}`) ?? null, set: (p, c, v) => void bases[me].set(`${p}/${c}`, v) },
@@ -136,7 +163,7 @@ describe('LanSync between two PCs', () => {
   it('lets either PC start, using the base the other one stored', async () => {
     const { a, b, nodes, bases } = pair([{ id: 'k', text: '1' }], [])
     await nodes.a.syncNow('id-b')
-    expect(bases.b.get('id-a/knowledge')).toEqual(bases.a.get('id-b/knowledge'))
+    expect(bases.b.get('id-a/skills')).toEqual(bases.a.get('id-b/skills'))
     // Deleted on B, untouched on A: B starts this time, and the delete goes through.
     b.items.delete('k')
     await nodes.b.syncNow('id-a')
@@ -147,7 +174,7 @@ describe('LanSync between two PCs', () => {
     const { a, b, nodes, ticks } = pair([{ id: 'k', text: '1' }], [])
     ticks.b = false
     await expect(nodes.a.syncNow('id-b')).rejects.toMatchObject({ status: 409, message: '對方還沒勾選同樣的項目' })
-    await expect(nodes.b.serve('id-a', 'sync.manifest', { category: 'knowledge' })).rejects.toMatchObject({ status: 403 })
+    await expect(nodes.b.serve('id-a', 'sync.manifest', { category: 'skills' })).rejects.toMatchObject({ status: 403 })
     expect(a.items.size).toBe(1)
     expect(b.items.size).toBe(0)
   })
@@ -188,14 +215,45 @@ describe('skillsAdapter', () => {
     expect(readdirSync(join(tmp, 'b', 'work', 'backup'))).toHaveLength(1)
   })
 
-  it("copies each skill's SKILL.md to every AI's folder, like install.ps1", () => {
+  it("copies each skill folder to every AI's folder, like install.ps1", () => {
     tmp = mkdtempSync(join(tmpdir(), 'bg-skills-'))
-    skill(join(tmp, 'src'), 'demo', { 'SKILL.md': 'md', 'scripts/run.ps1': 'x' })
+    skill(join(tmp, 'src'), 'demo', { 'SKILL.md': 'md', 'scripts/run.ps1': 'x', 'references/a.md': 'ref', '.git/HEAD': 'no' })
     skill(join(tmp, 'src'), 'no-md', { 'readme.txt': 'x' })
-    const names = distributeSkills(join(tmp, 'src'), [join(tmp, 't1'), join(tmp, 't2')])
-    expect(names).toEqual(['demo'])
+    const r = distributeSkills(join(tmp, 'src'), [join(tmp, 't1'), join(tmp, 't2')])
+    expect(r).toEqual({ distributed: ['demo'], removed: [] })
     expect(readFileSync(join(tmp, 't2', 'demo', 'SKILL.md'), 'utf8')).toBe('md')
-    expect(existsSync(join(tmp, 't1', 'demo', 'scripts'))).toBe(false)
+    expect(readFileSync(join(tmp, 't1', 'demo', 'scripts', 'run.ps1'), 'utf8')).toBe('x')
+    expect(readFileSync(join(tmp, 't1', 'demo', 'references', 'a.md'), 'utf8')).toBe('ref')
+    expect(existsSync(join(tmp, 't1', 'demo', '.git'))).toBe(false)
+    expect(existsSync(join(tmp, 't1', 'no-md'))).toBe(false)
+    expect(JSON.parse(readFileSync(join(tmp, 't1', '.baguette-managed.json'), 'utf8'))).toEqual(['demo'])
+    expect(readdirSync(join(tmp, 't1')).sort()).toEqual(['.baguette-managed.json', 'demo'])
+  })
+
+  it('removes a skill it distributed once it is gone from the library, sparing unmanaged folders', () => {
+    tmp = mkdtempSync(join(tmpdir(), 'bg-skills-'))
+    const src = join(tmp, 'src')
+    const targets = [join(tmp, 't1'), join(tmp, 't2')]
+    skill(src, 'keep', { 'SKILL.md': 'k' })
+    skill(src, 'gone', { 'SKILL.md': 'g', 'scripts/x.ps1': 'x' })
+    expect(distributeSkills(src, targets).distributed.sort()).toEqual(['gone', 'keep'])
+    // The user's own folders in one AI's dir, and Claude Code's synced.
+    skill(join(tmp, 't1'), 'manual', { 'SKILL.md': 'mine' })
+    skill(join(tmp, 't1'), 'synced', { 'manifest.json': '{}' })
+    // A changed file in the library replaces the old copy whole.
+    rmSync(join(src, 'gone'), { recursive: true, force: true })
+    writeFileSync(join(src, 'keep', 'SKILL.md'), 'k2')
+
+    const r = distributeSkills(src, targets)
+    expect(r).toEqual({ distributed: ['keep'], removed: ['gone'] })
+    for (const t of targets) {
+      expect(existsSync(join(t, 'gone'))).toBe(false)
+      expect(readFileSync(join(t, 'keep', 'SKILL.md'), 'utf8')).toBe('k2')
+    }
+    expect(readFileSync(join(tmp, 't1', 'manual', 'SKILL.md'), 'utf8')).toBe('mine')
+    expect(existsSync(join(tmp, 't1', 'synced', 'manifest.json'))).toBe(true)
+    // Nothing left to remove on a second run.
+    expect(distributeSkills(src, targets).removed).toEqual([])
   })
 
   it("leaves out Claude Code's own synced folder", async () => {

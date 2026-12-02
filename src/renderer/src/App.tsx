@@ -3,29 +3,19 @@ import { useApp } from './store/sessions'
 import { PROVIDER_UI } from './providerUi'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
+import { StatusBar } from './components/StatusBar'
 import { TerminalView } from './components/TerminalView'
 import { SkillsLibrary } from './components/SkillsLibrary'
+import { SchedulesPanel } from './components/SchedulesPanel'
 import { SettingsPanel } from './components/SettingsPanel'
-import { HooksLibrary } from './components/HooksLibrary'
 import { DevicesPanel } from './components/DevicesPanel'
-import { KnowledgeLibrary } from './components/KnowledgeLibrary'
 import { EmptyState } from './components/EmptyState'
 import { ToastStack } from './components/ToastStack'
+import { SetupWizard } from './components/SetupWizard'
+import { CommandPalette } from './components/CommandPalette'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { matchShortcut } from './shortcuts'
 import { TERMINAL_FONT_SIZE_DEFAULT } from '@shared/types'
-
-/** Absolute rect for pane `i` of `n`, as CSS percentages. */
-function paneRect(
-  i: number,
-  n: number,
-  direction: 'row' | 'col'
-): { left: string; top: string; width: string; height: string } {
-  const size = 100 / n
-  return direction === 'row'
-    ? { left: `${i * size}%`, top: '0%', width: `${size}%`, height: '100%' }
-    : { left: '0%', top: `${i * size}%`, width: '100%', height: `${size}%` }
-}
 
 export default function App(): JSX.Element {
   const {
@@ -36,23 +26,15 @@ export default function App(): JSX.Element {
     loginUrls,
     dismissLoginUrl,
     pushToast,
-    panes,
-    focusedPane,
-    splitDirection,
-    focusPane,
-    closePane,
     sessionName,
     clearAttention,
-    restartSession
+    restartSession,
+    setupOpen,
+    paletteOpen,
+    sidebarCollapsed,
+    settings,
+    backgroundImageUrl
   } = useApp()
-
-  // Which pane (if any) each session is rendered into. Sessions not on screen
-  // stay mounted but hidden, so their scrollback survives being swapped out.
-  const paneOf = new Map<string, number>()
-  panes.forEach((sid, i) => {
-    if (sid) paneOf.set(sid, i)
-  })
-  const split = panes.length > 1
 
   useEffect(() => {
     void init()
@@ -121,9 +103,6 @@ export default function App(): JSX.Element {
         case 'nthSession':
           if (hit.n) s.activateNth(hit.n)
           break
-        case 'split':
-          s.splitPane()
-          break
         case 'search':
           s.requestSearch()
           break
@@ -138,6 +117,12 @@ export default function App(): JSX.Element {
           break
         case 'settings':
           s.setView('settings')
+          break
+        case 'toggleSidebar':
+          void s.toggleSidebar()
+          break
+        case 'commandPalette':
+          s.setPaletteOpen(!s.paletteOpen)
           break
       }
     }
@@ -161,54 +146,42 @@ export default function App(): JSX.Element {
   return (
     <ErrorBoundary label="baguette" fullscreen>
     <div className="flex h-full w-full bg-bg-base text-txt-base">
-      <ErrorBoundary label="側欄">
-        <Sidebar />
-      </ErrorBoundary>
+      {!sidebarCollapsed && (
+        <ErrorBoundary label="側欄">
+          <Sidebar />
+        </ErrorBoundary>
+      )}
       <div className="flex min-w-0 flex-1 flex-col">
         <ErrorBoundary label="工具列">
           <TopBar />
         </ErrorBoundary>
-        <div className="relative min-h-0 flex-1">
-          {/* Terminals stay mounted to preserve scrollback; panes only decide
-              where each one sits, so splitting never restarts a session. */}
+        <div className="relative min-h-0 flex-1 overflow-hidden bg-[#0a0e14]">
+          {backgroundImageUrl && view === 'terminal' && (
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-cover bg-center"
+                style={{
+                  backgroundImage: `url("${backgroundImageUrl}")`,
+                  opacity: settings?.backgroundOpacity ?? 0.25,
+                  filter: settings?.backgroundBlur ? `blur(${settings.backgroundBlur}px)` : undefined,
+                  transform: settings?.backgroundBlur ? 'scale(1.04)' : undefined
+                }}
+              />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[#0a0e14]/55" />
+            </>
+          )}
+          {/* Every terminal stays mounted to preserve its scrollback; only the
+              active one is shown. */}
           {sessions.map((s) => {
             const loginUrl = loginUrls[s.id]
-            const pane = paneOf.get(s.id)
-            const visible = view === 'terminal' && pane !== undefined
-            const rect = visible ? paneRect(pane, panes.length, splitDirection) : null
-            const isFocusedPane = pane === focusedPane
+            const visible = view === 'terminal' && s.id === activeId
             return (
               <div
                 key={s.id}
-                onMouseDownCapture={() => pane !== undefined && focusPane(pane)}
-                className={`absolute flex flex-col ${
-                  split ? (isFocusedPane ? 'ring-1 ring-copilot/50' : 'ring-1 ring-line') : ''
-                }`}
-                style={{
-                  display: visible ? 'flex' : 'none',
-                  ...(rect ?? { left: 0, top: 0, width: '100%', height: '100%' })
-                }}
+                className="absolute inset-0 flex flex-col"
+                style={{ display: visible ? 'flex' : 'none' }}
               >
-                {split && (
-                  <div className="flex items-center gap-2 border-b border-line bg-bg-panel px-2 py-1 text-[11px]">
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ background: PROVIDER_UI[s.provider].color }}
-                    />
-                    {/* The tab's name, not its cwd: split panes usually share a
-                        cwd, so the path can't tell them apart. */}
-                    <span className="truncate text-txt-base" title={s.cwd}>
-                      {sessionName[s.id] ?? PROVIDER_UI[s.provider].label}
-                    </span>
-                    <button
-                      onClick={() => pane !== undefined && closePane(pane)}
-                      title="關閉這個分割（session 會繼續執行）"
-                      className="ml-auto shrink-0 rounded px-1.5 text-txt-dim hover:bg-bg-hover hover:text-txt-base"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
                 {s.authState === 'needsLogin' && s.status === 'running' && (
                   <div className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
                     <span className="text-amber-200">
@@ -261,36 +234,13 @@ export default function App(): JSX.Element {
                 ) : (
                   <div className="min-h-0 flex-1">
                     <ErrorBoundary label={sessionName[s.id] ?? PROVIDER_UI[s.provider].label}>
-                      <TerminalView id={s.id} active={visible && s.id === activeId} />
+                      <TerminalView id={s.id} active={visible} />
                     </ErrorBoundary>
                   </div>
                 )}
               </div>
             )
           })}
-
-          {/* Placeholder for a pane that was opened but has no session yet. */}
-          {view === 'terminal' &&
-            panes.map((sid, i) =>
-              sid ? null : (
-                <div
-                  key={`empty-${i}`}
-                  onMouseDownCapture={() => focusPane(i)}
-                  className={`absolute flex flex-col items-center justify-center gap-2 bg-bg-base text-xs text-txt-dim ${
-                    i === focusedPane ? 'ring-1 ring-copilot/50' : 'ring-1 ring-line'
-                  }`}
-                  style={paneRect(i, panes.length, splitDirection)}
-                >
-                  <span>從左側點一個 session 放進這一格</span>
-                  <button
-                    onClick={() => closePane(i)}
-                    className="rounded border border-line px-2 py-1 hover:bg-bg-hover hover:text-txt-base"
-                  >
-                    關閉這一格
-                  </button>
-                </div>
-              )
-            )}
 
           {view === 'terminal' && sessions.length === 0 && <EmptyState />}
 
@@ -300,6 +250,14 @@ export default function App(): JSX.Element {
             <div className="absolute inset-0 bg-bg-base">
               <ErrorBoundary label="Skills 庫">
                 <SkillsLibrary />
+              </ErrorBoundary>
+            </div>
+          )}
+
+          {view === 'schedules' && (
+            <div className="absolute inset-0 bg-bg-base">
+              <ErrorBoundary label="排程工作">
+                <SchedulesPanel />
               </ErrorBoundary>
             </div>
           )}
@@ -320,25 +278,20 @@ export default function App(): JSX.Element {
             </div>
           )}
 
-          {view === 'knowledge' && (
-            <div className="absolute inset-0 bg-bg-base">
-              <ErrorBoundary label="知識庫">
-                <KnowledgeLibrary />
-              </ErrorBoundary>
-            </div>
-          )}
-
-          {view === 'hooks' && (
-            <div className="absolute inset-0 bg-bg-base">
-              <ErrorBoundary label="Hook 庫">
-                <HooksLibrary />
-              </ErrorBoundary>
-            </div>
-          )}
-
           <ToastStack />
         </div>
+        <StatusBar />
       </div>
+      {setupOpen && (
+        <ErrorBoundary label="初始化設定精靈">
+          <SetupWizard />
+        </ErrorBoundary>
+      )}
+      {paletteOpen && (
+        <ErrorBoundary label="快速命令列">
+          <CommandPalette />
+        </ErrorBoundary>
+      )}
     </div>
     </ErrorBoundary>
   )

@@ -2,8 +2,9 @@ import { EventEmitter } from 'node:events'
 import type { LanSyncProgress, SyncCategory } from '../shared/types'
 import { SYNC_CATEGORIES } from '../shared/types'
 
-// Syncing 知識庫 / Skills / Hook 庫 between two paired PCs (lan.ts carries the
-// calls). Designed with a review by Codex; the rules that matter:
+// Syncing Skills between two paired PCs (lan.ts carries the calls). The
+// machinery is per category; Skills is the only one left since 知識庫 and
+// Hook 庫 were removed. Designed with a review by Codex; the rules that matter:
 //
 // - A category syncs only while BOTH PCs ticked it for each other. The PC
 //   receiving a call checks its own tick on every call, so unticking stops a
@@ -236,7 +237,7 @@ export class LanSync extends EventEmitter {
     if (method === 'sync.progress') {
       const pr = p as unknown as LanSyncProgress
       this.setProgress(peerId, {
-        category: SYNC_CATEGORIES.find((c) => c === pr.category) ?? 'knowledge',
+        category: SYNC_CATEGORIES.find((c) => c === pr.category) ?? 'skills',
         phase: pr.phase === 'done' || pr.phase === 'error' || pr.phase === 'scan' ? pr.phase : 'transfer',
         done: Number(pr.done) || 0,
         total: Number(pr.total) || 0,

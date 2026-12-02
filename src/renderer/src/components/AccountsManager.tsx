@@ -7,7 +7,8 @@ import { PROVIDER_UI } from '../providerUi'
 const DEFAULT_DIR: Record<AccountProvider, string> = {
   claude: '~/.claude',
   codex: '~/.codex',
-  copilot: '~/.copilot'
+  copilot: '~/.copilot',
+  antigravity: 'Windows 認證管理員 (gemini:antigravity)'
 }
 
 export function AccountsManager(): JSX.Element {
@@ -36,13 +37,12 @@ export function AccountsManager(): JSX.Element {
     setNewLabel('')
   }
 
-  const login = (id: string | null): void => {
-    // Open a session of this CLI bound to this account. For Claude we scan
-    // the early output for the login URL ourselves and open it via Electron's
-    // shell.openExternal, since the CLI's own browser-launch is unreliable
-    // inside this app's pty — the terminal fallback (press `c` to copy) still
-    // works if detection misses it. The other CLIs run their own sign-in
-    // (`/login` inside the tab) against the account's folder.
+  const login = async (id: string | null): Promise<void> => {
+    // For Antigravity, switch the OS credential slot first so a fresh slot clears
+    // the active sign-in before opening the tab.
+    if (provider === 'antigravity') {
+      await setCurrentAccount(id, 'antigravity')
+    }
     void createSession(provider, { accountId: id ?? 'default', autoOpenLoginUrl: provider === 'claude' })
   }
 
@@ -70,17 +70,12 @@ export function AccountsManager(): JSX.Element {
             {PROVIDER_UI[p].label}
           </button>
         ))}
-        <span
-          title="agy 的登入固定存在 Windows 認證管理員的 gemini:antigravity，換資料夾分不開帳號；要換帳號請在分頁裡 /logout 再 /login"
-          className="flex cursor-not-allowed items-center gap-1.5 rounded-md px-3 py-1 text-txt-dim/50"
-        >
-          <span className="h-2 w-2 rounded-full opacity-50" style={{ background: PROVIDER_UI.antigravity.color }} />
-          Antigravity
-        </span>
       </div>
 
       <p className="text-xs text-txt-dim">
-        點圓點切換目前帳號，新開的 {label} 分頁會用它；「登入」會用該帳號開一個 {label} 分頁讓你登入。
+        {provider === 'antigravity'
+          ? 'Antigravity 透過切換 Windows 認證管理員（gemini:antigravity）憑證快照來換帳號；同一時間僅一組帳號作用，切換時會自動加密備份目前帳號的登入狀態。'
+          : `點圓點切換目前帳號，新開的 ${label} 分頁會用它；「登入」會用該帳號開一個 ${label} 分頁讓你登入。`}
       </p>
 
       <ul className="space-y-2">
@@ -131,7 +126,7 @@ export function AccountsManager(): JSX.Element {
                 )}
 
                 <button
-                  onClick={() => login(row.id)}
+                  onClick={() => void login(row.id)}
                   title={`用這個帳號開一個 ${label} 分頁；還沒登入過的話在分頁裡完成登入`}
                   className="rounded border border-line px-2 py-1 text-xs text-txt-dim hover:bg-bg-base hover:text-txt-base"
                 >

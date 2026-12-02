@@ -12,13 +12,14 @@ export type ShortcutId =
   | 'nextSession'
   | 'prevSession'
   | 'nthSession'
-  | 'split'
   | 'search'
   | 'copy'
   | 'zoomIn'
   | 'zoomOut'
   | 'zoomReset'
   | 'settings'
+  | 'toggleSidebar'
+  | 'commandPalette'
 
 export interface ShortcutDef {
   id: ShortcutId
@@ -33,13 +34,14 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'nextSession', keys: 'Ctrl+Tab', label: '切到下一個 session' },
   { id: 'prevSession', keys: 'Ctrl+Shift+Tab', label: '切到上一個 session' },
   { id: 'nthSession', keys: 'Alt+1 … Alt+9', label: '切到側欄第 N 個 session' },
-  { id: 'split', keys: 'Ctrl+Shift+D', label: '分割畫面' },
   { id: 'search', keys: 'Ctrl+Shift+F', label: '在終端內搜尋' },
   { id: 'copy', keys: 'Ctrl+Shift+C', label: '複製終端選取的文字' },
   { id: 'zoomIn', keys: 'Ctrl+=', label: '終端字體放大' },
   { id: 'zoomOut', keys: 'Ctrl+-', label: '終端字體縮小' },
   { id: 'zoomReset', keys: 'Ctrl+0', label: '終端字體回預設' },
-  { id: 'settings', keys: 'Ctrl+,', label: '開啟設定' }
+  { id: 'settings', keys: 'Ctrl+,', label: '開啟設定' },
+  { id: 'toggleSidebar', keys: 'Ctrl+B', label: '收合／展開側欄' },
+  { id: 'commandPalette', keys: 'Ctrl+K', label: '快速命令列（找分頁、群組、動作）' }
 ]
 
 /** Which shortcut (if any) a keydown is, or null. Digit for nthSession is `n`. */
@@ -55,8 +57,6 @@ export function matchShortcut(e: KeyboardEvent): { id: ShortcutId; n?: number } 
         return { id: 'newSession' }
       case 'w':
         return { id: 'closeSession' }
-      case 'd':
-        return { id: 'split' }
       case 'f':
         return { id: 'search' }
       case 'c':
@@ -69,5 +69,10 @@ export function matchShortcut(e: KeyboardEvent): { id: ShortcutId; n?: number } 
   if (key === '-' || key === '_') return { id: 'zoomOut' }
   if (key === '0') return { id: 'zoomReset' }
   if (key === ',') return { id: 'settings' }
+  // Asked for explicitly, against the Ctrl+Shift rule above: these two take
+  // Ctrl+B (readline back-a-char) and Ctrl+K (kill to end of line) away from
+  // the terminal. Use the arrow keys / Ctrl+U-style edits in the CLI instead.
+  if (key.toLowerCase() === 'b') return { id: 'toggleSidebar' }
+  if (key.toLowerCase() === 'k') return { id: 'commandPalette' }
   return null
 }

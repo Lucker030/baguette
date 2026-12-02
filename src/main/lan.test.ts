@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BridgeCall, Caller } from './agent-bridge'
-import { LanNode, broadcastAddresses, parseAddress, type LanState } from './lan'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { LanNode, MAX_LAN_FILE_BYTES, broadcastAddresses, parseAddress, type LanState } from './lan'
 import type { ShellRequest } from './remote-shell'
 
 // Two real nodes talking over 127.0.0.1 (discovery off, random ports): the
@@ -127,6 +130,47 @@ describe('calls between paired PCs', () => {
 
     b.node.setAllowShell('id-a', false)
     await expect(a.node.shell('id-b', { command: 'hostname' })).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('moves files only once the target allowed PowerShell, byte for byte', async () => {
+    const { a, b } = await paired()
+    const dir = mkdtempSync(join(tmpdir(), 'bg-lanfile-'))
+    try {
+      const bytes = Buffer.from([0, 1, 2, 255, 254, 10, 13, 0x1b])
+      const dest = join(dir, 'nested', 'in.bin')
+      await expect(a.node.pushFile('id-b', dest, bytes)).rejects.toMatchObject({ status: 403 })
+      writeFileSync(join(dir, 'out.bin'), bytes)
+      await expect(a.node.pullFile('id-b', join(dir, 'out.bin'))).rejects.toMatchObject({ status: 403 })
+      b.node.setAllowWrite('id-a', true) // not enough: files go with allowShell
+      await expect(a.node.pushFile('id-b', dest, bytes)).rejects.toMatchObject({ status: 403 })
+      expect(existsSync(dest)).toBe(false)
+
+      b.node.setAllowShell('id-a', true)
+      await expect(a.node.pushFile('PC-B', dest, bytes)).resolves.toEqual({ size: bytes.length, remotePath: dest })
+      expect(Buffer.compare(readFileSync(dest), bytes)).toBe(0)
+      const pulled = await a.node.pullFile('id-b', join(dir, 'out.bin'))
+      expect(pulled.size).toBe(bytes.length)
+      expect(Buffer.compare(pulled.data, bytes)).toBe(0)
+      await expect(a.node.pullFile('id-b', join(dir, 'missing.bin'))).rejects.toMatchObject({ status: 404 })
+      await expect(a.node.pullFile('id-b', '')).rejects.toMatchObject({ status: 400 })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a file over 16MB before sending it', async () => {
+    const { a, b } = await paired()
+    b.node.setAllowShell('id-a', true)
+    const big = Buffer.alloc(MAX_LAN_FILE_BYTES + 1)
+    await expect(a.node.pushFile('id-b', join(tmpdir(), 'never.bin'), big)).rejects.toMatchObject({ status: 413 })
+  })
+
+  it('forwards log/wait-any fields of a bridge call', async () => {
+    const { a, b } = await paired()
+    await a.node.call('id-b', { kind: 'log', id: 't1', body: {}, since: 12, maxChars: 500 })
+    expect(b.calls[0].call).toMatchObject({ kind: 'log', id: 't1', since: 12, maxChars: 500 })
+    await a.node.call('id-b', { kind: 'list-accounts', body: {}, checkAuth: true })
+    expect(b.calls[1].call).toMatchObject({ kind: 'list-accounts', checkAuth: true })
   })
 
   it('carries the other side\'s error status back', async () => {

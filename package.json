@@ -1,7 +1,7 @@
 {
   "name": "baguette",
   "version": "1.0.5",
-  "description": "Local AI CLI agent platform — 多開 CLI、多帳號、Skills／Hook 庫、知識庫，內網互控",
+  "description": "Local AI CLI agent platform — 多開 CLI、多帳號、Skills 庫，內網互控",
   "main": "./out/main/index.js",
   "author": "Ethan",
   "license": "MIT",
@@ -38,6 +38,7 @@
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-search": "^0.15.0",
     "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/addon-webgl": "^0.18.0",
     "@xterm/xterm": "^5.5.0",
     "autoprefixer": "^10.4.20",
     "electron": "^43.4.0",

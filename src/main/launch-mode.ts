@@ -33,15 +33,32 @@ export function readOnlyArgs(provider: CreateSessionOptions['provider']): string
 }
 
 /**
+ * agy's settings override for full auto-approve: tool calls, non-workspace
+ * reads/writes, and artifact/plan reviews proceed without prompting, and the OS
+ * terminal sandbox is turned off so commands aren't blocked on missing network
+ * or restricted mounts. Passed inline as JSON. On Windows node-pty builds the
+ * command line with argsToCommandLine (windowsPtyAgent.js), which escapes `"`
+ * as `\"` the way CommandLineToArgvW reads it back, and in WSL wslExec
+ * single-quotes every token — so the JSON arrives intact either way.
+ */
+export const AGY_AUTO_APPROVE_SETTINGS =
+  '{"toolPermission":"always-proceed","allowNonWorkspaceAccess":true,"artifactReviewPolicy":"always-proceed","enableTerminalSandbox":false}'
+
+/**
  * The CLI's own "approve every permission request" switch, for providers the
  * user turned on in settings.autoApprove. agy otherwise stops before every
  * shell command (even `Test-Path`), which makes a tab driven through the agent
- * bridge unusable.
+ * bridge unusable. Using `--mode accept-edits` instead of `--mode auto`
+ * avoids silent fallback to `default` mode on Windows 10, older Windows 11
+ * builds without sandbox support, or business/enterprise accounts, and pairing
+ * it with `--dangerously-skip-permissions` plus `AGY_AUTO_APPROVE_SETTINGS`
+ * enables full auto-approve (explicit deny/ask rules in settings.json still
+ * take precedence per agy's rules engine).
  */
 export function autoApproveArgs(provider: CreateSessionOptions['provider']): string[] {
   switch (provider) {
     case 'antigravity':
-      return ['--dangerously-skip-permissions']
+      return ['--mode', 'accept-edits', '--dangerously-skip-permissions', '--settings', AGY_AUTO_APPROVE_SETTINGS]
     default:
       return []
   }

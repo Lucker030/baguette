@@ -4,7 +4,7 @@ import type { Provider } from '@shared/types'
 import logoUrl from '../assets/baguette.png'
 
 export function EmptyState(): JSX.Element {
-  const { providers, providersLoaded, creating, createSession } = useApp()
+  const { providers, providersLoaded, creating, createSession, openSetup } = useApp()
 
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-6 text-center">
@@ -34,13 +34,20 @@ export function EmptyState(): JSX.Element {
             >
               <span className="h-3 w-3 rounded-full" style={{ background: ui.color }} />
               <span className="text-sm font-medium">{ui.label}</span>
-              <span className="text-[11px] text-txt-dim">
-                {!providersLoaded ? '偵測中…' : available ? '可用' : '未偵測到'}
+              <span className="min-h-[16px] text-[11px] text-txt-dim">
+                {!providersLoaded ? '偵測中…' : available ? '可用' : ''}
               </span>
             </button>
           )
         })}
       </div>
+      <button
+        onClick={openSetup}
+        className="rounded-md border border-line px-3 py-1.5 text-xs text-txt-dim hover:bg-bg-hover hover:text-txt-base"
+        title="檢查 Node.js／Git／AI CLI、登入、註冊 MCP"
+      >
+        初始化設定精靈
+      </button>
     </div>
   )
 }

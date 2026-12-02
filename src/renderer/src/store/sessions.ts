@@ -10,31 +10,24 @@ import type {
   SessionGroup,
   SessionInfo,
   SessionLaunch,
-  PersistedTab
+  PersistedTab,
+  TerminalTheme
 } from '@shared/types'
 import {
+  BACKGROUND_BLUR_MAX,
+  BACKGROUND_BLUR_MIN,
+  BACKGROUND_OPACITY_MAX,
+  BACKGROUND_OPACITY_MIN,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN
 } from '@shared/types'
 import { PROVIDER_UI } from '../providerUi'
 
-type MainView =
-  | 'terminal'
-  | 'skills'
-  | 'settings'
-  | 'hooks'
-  | 'devices'
-  | 'knowledge'
-
-/** How a split terminal area is divided. */
-export type SplitDirection = 'row' | 'col'
-
-/**
- * One slot in the terminal area. `null` is a pane that has been opened but has
- * no session in it yet — the user picks one from the sidebar to fill it.
- */
-export type Pane = string | null
+type MainView = 'terminal' | 'skills' | 'schedules' | 'devices' | 'settings'
 
 /** Record key for a group selector; '' represents the implicit "未分組" bucket. */
 const groupKey = (id: string | null): string => id ?? ''
@@ -81,18 +74,6 @@ interface AppState {
    */
   creating: boolean
 
-  // ---- Split panes -----------------------------------------------------------
-  /**
-   * Sessions currently on screen, left-to-right or top-to-bottom. One entry is
-   * the ordinary single-terminal case. Every terminal stays mounted regardless
-   * (see App.tsx) — panes only decide where each one is positioned — so moving
-   * a session between panes never loses its scrollback.
-   */
-  panes: Pane[]
-  /** Index into `panes` that keyboard focus and sidebar clicks act on. */
-  focusedPane: number
-  splitDirection: SplitDirection
-
   // ---- Activity ----------------------------------------------------------------
   /** Session id -> output is currently flowing (spinner in the sidebar). */
   sessionBusy: Record<string, boolean>
@@ -104,6 +85,8 @@ interface AppState {
   attention: Record<string, AttentionReason>
   /** xterm font size for every terminal; mirrors settings.terminalFontSize. */
   terminalFontSize: number
+  /** Data URL of the configured background image, loaded via main IPC. */
+  backgroundImageUrl: string | null
   /**
    * Bumped by the search shortcut. The active TerminalView watches it and
    * opens its search bar — the terminal owns the xterm instance, the shortcut
@@ -114,6 +97,18 @@ interface AppState {
   update: UpdateCheckResult | null
   /** True while the installer is being staged; the app quits on success. */
   installingUpdate: boolean
+  /** The setup wizard (SetupWizard.tsx) is showing. */
+  setupOpen: boolean
+  /** The command palette (Ctrl+K) is showing. */
+  paletteOpen: boolean
+  /** Live sidebar width; follows a drag before it is saved to settings. */
+  sidebarWidth: number
+  sidebarCollapsed: boolean
+  /** Windows OS build number, passed to xterm's windowsPty option. */
+  windowsBuild?: number
+  /** Last measured terminal grid dimensions, used to spawn new PTYs at the right size. */
+  terminalSize: { cols: number; rows: number } | null
+  setTerminalSize: (cols: number, rows: number) => void
 
   init: () => Promise<void>
   createSession: (
@@ -133,6 +128,8 @@ interface AppState {
       readOnly?: boolean
       /** Switch to the new tab; defaults to true. */
       focus?: boolean
+      /** `--model` for the CLI (an AI asked for it, or a restored tab had one). */
+      model?: string
     }
   ) => Promise<SessionInfo>
   /** New-conversation / continue-last / pick-a-save wrappers used by the UI. */
@@ -142,6 +139,10 @@ interface AppState {
   /** Persist the current set of Claude/Codex tabs to the on-disk snapshot. */
   persistSnapshot: () => void
   closeSession: (id: string) => void
+  /** Kill and remove every session belonging to `groupId` (null = ungrouped). */
+  clearGroup: (groupId: string | null) => void
+  /** Kill and remove every open session across all groups. */
+  clearAllSessions: () => void
   setActive: (id: string) => void
   renameSession: (id: string, name: string) => void
   setView: (view: MainView) => void
@@ -153,8 +154,18 @@ interface AppState {
   renameGroup: (id: string, name: string) => Promise<void>
   setGroupAccount: (id: string, accountId: string) => Promise<void>
   removeGroup: (id: string) => Promise<void>
+  /** Re-file tabs locally after main already deleted a group (no updateSettings write-back). */
+  refileDeletedGroup: (id: string, nextSettings?: AppSettings) => void
+  /** Empty 未分組 into the first group, so the bucket disappears (needs a group). */
+  removeUngrouped: () => void
   selectGroup: (id: string | null) => void
   moveSessionToGroup: (sessionId: string, groupId: string | null) => void
+  /**
+   * Drag-and-drop in the sidebar: put `dragId` just before/after `targetId`,
+   * in the target's group. The order of `sessions` is the sidebar order
+   * within a group, and is what the snapshot saves.
+   */
+  reorderSession: (dragId: string, targetId: string, position: 'before' | 'after') => void
   toggleGroupCollapse: (id: string | null) => void
 
   // Settings + accounts
@@ -175,12 +186,6 @@ interface AppState {
   pushToast: (message: string) => void
   dismissToast: (id: string) => void
 
-  // Split panes
-  splitPane: () => void
-  closePane: (index: number) => void
-  focusPane: (index: number) => void
-  toggleSplitDirection: () => void
-
   // Activity + keyboard navigation
   clearAttention: (id: string) => void
   /** Sidebar order (未分組 first, then each group in settings order). */
@@ -191,6 +196,11 @@ interface AppState {
   /** Re-spawn a tab's process in place (same conversation). */
   restartSession: (id: string) => Promise<void>
   setTerminalFontSize: (size: number) => Promise<void>
+  setTerminalFontFamily: (family: string) => Promise<void>
+  setTerminalTheme: (theme: TerminalTheme) => Promise<void>
+  setBackgroundImage: (imagePath: string) => Promise<void>
+  setBackgroundOpacity: (opacity: number) => Promise<void>
+  setBackgroundBlur: (blur: number) => Promise<void>
   requestSearch: () => void
   setCloseToTray: (enabled: boolean) => Promise<void>
   setNotifyOnAttention: (enabled: boolean) => Promise<void>
@@ -198,6 +208,21 @@ interface AppState {
   setAutoApprove: (provider: Provider, enabled: boolean) => Promise<void>
   setLanEnabled: (enabled: boolean) => Promise<void>
   setLanDeviceName: (name: string) => Promise<void>
+
+  // Setup wizard, palette, sidebar
+  openSetup: () => void
+  /** Close the wizard; 略過 and 完成 both mark setup as done so it stops auto-opening. */
+  closeSetup: () => Promise<void>
+  setPaletteOpen: (open: boolean) => void
+  /** `persist` false while dragging (live), true on release. */
+  setSidebarWidth: (width: number, persist: boolean) => Promise<void>
+  toggleSidebar: () => Promise<void>
+  /** Drag-and-drop of group headers; reorders settings.groups. */
+  reorderGroup: (dragId: string, targetId: string, position: 'before' | 'after') => Promise<void>
+  /** Restart a tab with another model ('' = the CLI's default), resuming it. */
+  setSessionModel: (id: string, model: string) => Promise<void>
+  /** Restart a tab under another account of its CLI (null = the default). */
+  switchSessionAccount: (id: string, accountId: string | null) => Promise<void>
 
   // Updates
   setCheckUpdatesOnLaunch: (enabled: boolean) => Promise<void>
@@ -217,64 +242,85 @@ export function sessionLabel(s: AppState, id: string): string {
 
 /** Whether the user is, right now, looking at this session. */
 function isOnScreen(s: AppState, id: string): boolean {
-  return (
-    s.view === 'terminal' &&
-    s.activeId === id &&
-    s.panes.includes(id) &&
-    typeof document !== 'undefined' &&
-    document.hasFocus()
-  )
+  return s.view === 'terminal' && s.activeId === id && typeof document !== 'undefined' && document.hasFocus()
 }
 
 /**
- * Put `id` into the focused pane, unless it is already on screen elsewhere —
- * in that case just move focus there, since a session can only be rendered in
- * one place (its terminal is a single mounted DOM node).
+ * Tell main which group a tab is in, so the agent bridge's tab list
+ * (baguette_list_tabs) reports it. Optional-chained: older preloads and the
+ * test double don't have it.
  */
-function placeInFocusedPane(
-  panes: Pane[],
-  focusedPane: number,
-  id: string
-): { panes: Pane[]; focusedPane: number } {
-  const existing = panes.indexOf(id)
-  if (existing !== -1) return { panes, focusedPane: existing }
-  if (panes.length === 0) return { panes: [id], focusedPane: 0 }
-  const next = [...panes]
-  const target = Math.min(focusedPane, next.length - 1)
-  next[target] = id
-  return { panes: next, focusedPane: target }
+function syncGroup(id: string, groupId: string | null): void {
+  window.api.syncSessionGroup?.(id, groupId)
 }
 
-/** The sidebar group every agent-bridge tab goes into. */
-export const AI_GROUP_NAME = 'AI 討論區'
+const AI_PROVIDERS: Provider[] = ['claude', 'codex', 'copilot', 'antigravity']
 
-let aiGroupPending: Promise<string> | null = null
+/** Detection finished (WSL answered too) and found no AI CLI anywhere. */
+export function noAiCli(providers: ProviderMeta[]): boolean {
+  const ai = providers.filter((p) => AI_PROVIDERS.includes(p.id))
+  return ai.length > 0 && ai.every((p) => !p.available && p.wslAvailable !== null)
+}
 
 /**
- * The AI group's id, creating the group if it doesn't exist. Found by name,
- * so a group the user renamed away stops being used and a new one appears.
- * Bridge requests can arrive together (an `ac party`); the pending promise
- * keeps them from each creating a group.
+ * The wizard was closed this run: the no-CLI rule must not reopen it on the
+ * next provider re-check. (setupCompleted covers later launches.)
  */
-function aiGroupId(
-  get: () => AppState,
-  set: (partial: Partial<AppState>) => void
-): Promise<string> {
-  const existing = (get().settings?.groups ?? []).find((g) => g.name === AI_GROUP_NAME)
-  if (existing) return Promise.resolve(existing.id)
-  aiGroupPending ??= (async () => {
-    const id = `g${Date.now().toString(36)}`
-    const groups: SessionGroup[] = [...(get().settings?.groups ?? []), { id, name: AI_GROUP_NAME, accountId: 'default' }]
-    // Unlike addGroup, the user's selected group stays as it is.
-    set({ settings: await window.api.updateSettings({ groups }) })
-    return id
-  })().finally(() => {
-    aiGroupPending = null
-  })
-  return aiGroupPending
+let setupDismissed = false
+
+/** Move `dragId` just before/after `targetId` in a list of things with ids. */
+export function moveById<T extends { id: string }>(
+  list: T[],
+  dragId: string,
+  targetId: string,
+  position: 'before' | 'after'
+): T[] | null {
+  if (dragId === targetId) return null
+  const dragged = list.find((x) => x.id === dragId)
+  if (!dragged || !list.some((x) => x.id === targetId)) return null
+  const rest = list.filter((x) => x.id !== dragId)
+  const idx = rest.findIndex((x) => x.id === targetId)
+  rest.splice(position === 'before' ? idx : idx + 1, 0, dragged)
+  return rest
 }
 
-export const useApp = create<AppState>((set, get) => ({
+export const useApp = create<AppState>((set, get) => {
+  const closeIds = (ids: string[]): void => {
+    const dead = new Set(ids)
+    if (dead.size === 0) return
+    for (const sid of dead) window.api.killSession(sid)
+    const drop = <T,>(rec: Record<string, T>): Record<string, T> => {
+      const next = { ...rec }
+      for (const sid of dead) delete next[sid]
+      return next
+    }
+    set((s) => {
+      const sessions = s.sessions.filter((x) => !dead.has(x.id))
+      let activeId = s.activeId
+      if (activeId && dead.has(activeId)) {
+        activeId = sessions.length ? sessions[sessions.length - 1].id : null
+      }
+      const groupLastActive = { ...s.groupLastActive }
+      for (const k of Object.keys(groupLastActive)) {
+        if (dead.has(groupLastActive[k])) delete groupLastActive[k]
+      }
+      return {
+        sessions,
+        activeId,
+        loginUrls: drop(s.loginUrls),
+        sessionGroupId: drop(s.sessionGroupId),
+        groupLastActive,
+        sessionName: drop(s.sessionName),
+        sessionClaudeId: drop(s.sessionClaudeId),
+        sessionAccountId: drop(s.sessionAccountId),
+        attention: drop(s.attention),
+        sessionBusy: drop(s.sessionBusy)
+      }
+    })
+    get().persistSnapshot()
+  }
+
+  return {
   sessions: [],
   activeId: null,
   view: 'terminal',
@@ -293,15 +339,25 @@ export const useApp = create<AppState>((set, get) => ({
   collapsedGroups: {},
   toasts: [],
   creating: false,
-  panes: [],
-  focusedPane: 0,
-  splitDirection: 'row',
   sessionBusy: {},
   attention: {},
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
+  backgroundImageUrl: null,
   searchRequest: 0,
   update: null,
   installingUpdate: false,
+  setupOpen: false,
+  paletteOpen: false,
+  sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+  sidebarCollapsed: false,
+  windowsBuild: undefined,
+  terminalSize: null,
+  setTerminalSize: (cols, rows) => {
+    if (cols < 1 || rows < 1) return
+    const cur = get().terminalSize
+    if (cur && cur.cols === cols && cur.rows === rows) return
+    set({ terminalSize: { cols, rows } })
+  },
 
   init: async () => {
     // React StrictMode double-invokes mount effects in development. Without
@@ -318,9 +374,29 @@ export const useApp = create<AppState>((set, get) => ({
       providers,
       providersLoaded: true,
       settings,
+      // With groups, start in the first one rather than 未分組: new tabs then
+      // land in a real group, and 未分組 only exists while something is in it.
+      selectedGroupId: settings.groups?.[0]?.id ?? null,
       nextCwd: settings.defaultCwd,
-      terminalFontSize: settings.terminalFontSize ?? TERMINAL_FONT_SIZE_DEFAULT
+      terminalFontSize: settings.terminalFontSize ?? TERMINAL_FONT_SIZE_DEFAULT,
+      sidebarWidth: settings.sidebarWidth ?? SIDEBAR_WIDTH_DEFAULT,
+      sidebarCollapsed: settings.sidebarCollapsed === true,
+      // A fresh install, or a machine with no AI CLI at all (nothing to do
+      // here without one) — but only once detection has a full answer, so a
+      // WSL probe still in flight can't make every CLI look missing.
+      setupOpen: settings.setupCompleted === false || noAiCli(providers)
     })
+
+    // Learn the Windows build number off the critical path so ConPTY heuristics stay accurate.
+    void window.api.getAppPaths?.().then((p) => {
+      if (p?.windowsBuild) set({ windowsBuild: p.windowsBuild })
+    }).catch(() => {})
+
+    if (settings.backgroundImage) {
+      void window.api.readBackgroundImage?.(settings.backgroundImage).then((url) => {
+        if (url) set({ backgroundImageUrl: url })
+      }).catch(() => {})
+    }
 
     // A WSL-only CLI can come back "unavailable" from a probe that failed
     // without an answer (a very slow cold start); main does not cache that,
@@ -334,6 +410,7 @@ export const useApp = create<AppState>((set, get) => ({
           .listProviders()
           .then((next) => {
             set({ providers: next })
+            if (!setupDismissed && noAiCli(next)) set({ setupOpen: true })
             recheck(attempt + 1)
           })
           .catch(() => {})
@@ -355,28 +432,55 @@ export const useApp = create<AppState>((set, get) => ({
     })
     // Agent bridge: main asks for a tab and waits for the id; open it through
     // the same createSession every button uses so it is a normal tab in
-    // every respect (sidebar, group, panes, snapshot).
-    // Those tabs all go in one group, AI_GROUP_NAME, created on first use, so
-    // they stay apart from the user's own tabs.
+    // every respect (sidebar, group, snapshot).
+    // Where it goes: the group the AI named, else the group the user is in
+    // (else the first group) — AIs used to be confined to one 「AI 討論區」
+    // group, which the user asked to drop so an AI can organize tabs too.
     window.api.onBridgeOpenTab?.((req) => {
-      aiGroupId(get, set)
-        .then((groupId) =>
-          get().createSession(req.provider, {
-            launch: { kind: 'new' },
-            cwd: req.cwd,
-            accountId: req.accountId,
-            name: req.name,
-            readOnly: req.readOnly,
-            focus: req.focus,
-            groupId
-          })
-        )
+      const groupId =
+        req.groupId !== undefined ? req.groupId : (get().selectedGroupId ?? get().settings?.groups[0]?.id ?? null)
+      get()
+        .createSession(req.provider, {
+          launch: { kind: 'new' },
+          cwd: req.cwd,
+          accountId: req.accountId,
+          name: req.name,
+          readOnly: req.readOnly,
+          focus: req.focus,
+          model: req.model,
+          groupId
+        })
         .then((info) => window.api.bridgeOpenTabResult({ reqId: req.reqId, id: info.id }))
         .catch((e: unknown) =>
           window.api.bridgeOpenTabResult({ reqId: req.reqId, error: (e as Error)?.message ?? String(e) })
         )
     })
     window.api.onBridgeCloseTab?.(({ id }) => get().closeSession(id))
+    window.api.onBridgeRenameTab?.(({ id, name }) => {
+      if (get().sessions.some((x) => x.id === id)) get().renameSession(id, name)
+    })
+    window.api.onBridgeMoveTab?.(({ id, groupId }) => {
+      if (get().sessions.some((x) => x.id === id)) get().moveSessionToGroup(id, groupId)
+    })
+    window.api.onBridgeDeleteGroup?.(({ id }) => get().refileDeletedGroup(id))
+    window.api.onBridgeSetTabAccount?.(({ id, accountId }) => {
+      if (!get().sessions.some((x) => x.id === id)) return
+      // 'default' rather than nothing: a restored tab with no account falls
+      // back to its group's, which is not what was switched to.
+      set((s) => ({ sessionAccountId: { ...s.sessionAccountId, [id]: accountId ?? 'default' } }))
+      get().persistSnapshot()
+    })
+    // Main changed settings itself (an AI created/renamed a group or switched
+    // the current account). A group that vanished takes the selection with it.
+    window.api.onSettingsChanged?.((next) => {
+      set((s) => ({
+        settings: next,
+        selectedGroupId:
+          s.selectedGroupId && !next.groups.some((g) => g.id === s.selectedGroupId)
+            ? (next.groups[0]?.id ?? null)
+            : s.selectedGroupId
+      }))
+    })
     // Tell main it may now send bridge requests: subscribed above, and — once
     // the font is in and a frame has been laid out — a new terminal will
     // measure its real size instead of a garbage one.
@@ -434,12 +538,18 @@ export const useApp = create<AppState>((set, get) => ({
     if (live.length > 0) {
       const sessionClaudeId: Record<string, string> = {}
       const sessionGroupId: Record<string, string | null> = {}
+      const sessionAccountId: Record<string, string> = {}
+      // Groups are renderer state and were lost with the reload; file the
+      // adopted tabs under the first group (未分組 if there is none).
+      const fallback = settings.groups?.[0]?.id ?? null
       for (const info of live) {
         if (info.claudeSessionId) sessionClaudeId[info.id] = info.claudeSessionId
-        sessionGroupId[info.id] = null
+        if (info.accountId) sessionAccountId[info.id] = info.accountId
+        sessionGroupId[info.id] = fallback
+        syncGroup(info.id, fallback)
       }
       const activeId = live[live.length - 1].id
-      set({ sessions: live, activeId, panes: [activeId], focusedPane: 0, sessionClaudeId, sessionGroupId })
+      set({ sessions: live, activeId, sessionClaudeId, sessionGroupId, sessionAccountId })
       get().pushToast('介面已重新載入，接回了仍在執行的 session。')
       return
     }
@@ -475,7 +585,8 @@ export const useApp = create<AppState>((set, get) => ({
                 cwd: tab.cwd || undefined,
                 groupId: tab.groupId,
                 name: tab.name,
-                accountId: tab.accountId
+                accountId: tab.accountId,
+                model: tab.model
               })
             } catch (e) {
               get().pushToast(
@@ -489,8 +600,16 @@ export const useApp = create<AppState>((set, get) => ({
           // for the rest of the run would ever be saved.
           set({ restoring: false })
         }
+        // activeIndex counts the restorable tabs as they were saved, which is
+        // the order they were just recreated in. The active tab's group
+        // becomes the selected one, so the sidebar opens where the user was.
         const target = get().sessions[snap.activeIndex]
-        if (target) set({ activeId: target.id })
+        if (target) {
+          set((s) => ({
+            activeId: target.id,
+            selectedGroupId: target.id in s.sessionGroupId ? s.sessionGroupId[target.id] : s.selectedGroupId
+          }))
+        }
         get().persistSnapshot()
       }
     }
@@ -510,16 +629,30 @@ export const useApp = create<AppState>((set, get) => ({
       ? (settings?.groups ?? []).find((g) => g.id === targetGroup)
       : null
     const accountId = opts?.accountId ?? group?.accountId
+    const s = get()
+    let size = s.terminalSize
+    if (!size && typeof window !== 'undefined' && window.innerWidth && window.innerHeight) {
+      const side = s.sidebarCollapsed ? 0 : s.sidebarWidth
+      const w = Math.max(320, window.innerWidth - side - 24)
+      const h = Math.max(200, window.innerHeight - 64)
+      size = {
+        cols: Math.max(40, Math.floor(w / Math.max(6, s.terminalFontSize * 0.6))),
+        rows: Math.max(12, Math.floor(h / Math.max(12, s.terminalFontSize * 1.2)))
+      }
+    }
     set({ creating: true })
     let info
     try {
       info = await window.api.createSession({
         provider,
         cwd: opts?.cwd ?? (nextCwd || undefined),
+        cols: size?.cols,
+        rows: size?.rows,
         accountId,
         autoOpenLoginUrl: opts?.autoOpenLoginUrl,
         launch: opts?.launch,
-        readOnly: opts?.readOnly
+        readOnly: opts?.readOnly,
+        model: opts?.model
       })
     } finally {
       set({ creating: false })
@@ -531,11 +664,10 @@ export const useApp = create<AppState>((set, get) => ({
       if (accountId) sessionAccountId[info.id] = accountId
       const sessionName = { ...s.sessionName }
       if (opts?.name) sessionName[info.id] = opts.name
-      const placed = placeInFocusedPane(s.panes, s.focusedPane, info.id)
       const focus = opts?.focus !== false
       return {
         sessions: [...s.sessions, info],
-        ...(focus ? { activeId: info.id, view: 'terminal' as const, ...placed } : {}),
+        ...(focus ? { activeId: info.id, view: 'terminal' as const } : {}),
         sessionGroupId: { ...s.sessionGroupId, [info.id]: targetGroup },
         sessionClaudeId,
         sessionAccountId,
@@ -544,6 +676,9 @@ export const useApp = create<AppState>((set, get) => ({
         collapsedGroups: { ...s.collapsedGroups, [groupKey(targetGroup)]: false }
       }
     })
+    // The bridge lists every tab by name and group, so main hears both.
+    if (opts?.name) window.api.setSessionName?.(info.id, opts.name)
+    syncGroup(info.id, targetGroup)
     get().persistSnapshot()
     return info
   },
@@ -574,7 +709,8 @@ export const useApp = create<AppState>((set, get) => ({
       groupId: s.sessionGroupId[sess.id] ?? null,
       name: s.sessionName[sess.id],
       accountId: s.sessionAccountId[sess.id],
-      claudeSessionId: s.sessionClaudeId[sess.id]
+      claudeSessionId: s.sessionClaudeId[sess.id],
+      model: sess.model
     }))
     const activeIndex = Math.max(
       0,
@@ -583,56 +719,15 @@ export const useApp = create<AppState>((set, get) => ({
     void window.api.saveSessionSnapshot({ tabs, activeIndex })
   },
 
-  closeSession: (id) => {
-    window.api.killSession(id)
-    set((s) => {
-      const sessions = s.sessions.filter((x) => x.id !== id)
-      let activeId = s.activeId
-      if (activeId === id) {
-        activeId = sessions.length ? sessions[sessions.length - 1].id : null
-      }
-      const loginUrls = { ...s.loginUrls }
-      delete loginUrls[id]
-      const sessionGroupId = { ...s.sessionGroupId }
-      delete sessionGroupId[id]
-      // Drop any group->lastActive pointers that referenced the closed session.
-      const groupLastActive = { ...s.groupLastActive }
-      for (const k of Object.keys(groupLastActive)) {
-        if (groupLastActive[k] === id) delete groupLastActive[k]
-      }
-      const sessionName = { ...s.sessionName }
-      delete sessionName[id]
-      const sessionClaudeId = { ...s.sessionClaudeId }
-      delete sessionClaudeId[id]
-      const sessionAccountId = { ...s.sessionAccountId }
-      delete sessionAccountId[id]
-      const attention = { ...s.attention }
-      delete attention[id]
-      const sessionBusy = { ...s.sessionBusy }
-      delete sessionBusy[id]
-      // Empty the pane that held it rather than collapsing the split, so the
-      // layout doesn't jump around while the user is closing tabs. A pane left
-      // empty shows a "pick a session" placeholder.
-      let panes = s.panes.map((p) => (p === id ? null : p))
-      // The only pane is empty and something else is open: show that instead.
-      if (panes.length <= 1 && activeId) panes = [activeId]
-      return {
-        sessions,
-        activeId,
-        panes,
-        focusedPane: Math.min(s.focusedPane, Math.max(0, panes.length - 1)),
-        loginUrls,
-        sessionGroupId,
-        groupLastActive,
-        sessionName,
-        sessionClaudeId,
-        sessionAccountId,
-        attention,
-        sessionBusy
-      }
-    })
-    get().persistSnapshot()
+  closeSession: (id) => closeIds([id]),
+
+  clearGroup: (groupId) => {
+    const s = get()
+    const ids = s.sessions.filter((x) => (s.sessionGroupId[x.id] ?? null) === groupId).map((x) => x.id)
+    closeIds(ids)
   },
+
+  clearAllSessions: () => closeIds(get().sessions.map((x) => x.id)),
 
   setActive: (id) => {
     set((s) => {
@@ -644,7 +739,6 @@ export const useApp = create<AppState>((set, get) => ({
         view: 'terminal',
         selectedGroupId: gid,
         attention,
-        ...placeInFocusedPane(s.panes, s.focusedPane, id),
         groupLastActive: { ...s.groupLastActive, [groupKey(gid)]: id }
       }
     })
@@ -652,13 +746,15 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   renameSession: (id, name) => {
+    const label = name.trim().slice(0, 60)
     set((s) => {
-      const label = name.trim()
       const sessionName = { ...s.sessionName }
       if (label) sessionName[id] = label
       else delete sessionName[id]
       return { sessionName }
     })
+    // So the bridge lists the tab under the name the sidebar shows.
+    window.api.setSessionName?.(id, label)
     get().persistSnapshot()
   },
 
@@ -678,15 +774,27 @@ export const useApp = create<AppState>((set, get) => ({
     // createSession() response. Capture it into sessionClaudeId (not just the
     // sessions list) and persist immediately, or the id never reaches disk and
     // this whole mechanism silently does nothing on the next restart.
-    set((s) => ({
-      // Replace rather than merge: `authState` and `message` are cleared by
-      // being absent, and a merge would keep the stale value forever.
-      sessions: s.sessions.map((x) => (x.id === info.id ? info : x)),
-      sessionClaudeId: info.claudeSessionId
-        ? { ...s.sessionClaudeId, [info.id]: info.claudeSessionId }
-        : s.sessionClaudeId
-    }))
-    if (info.claudeSessionId) get().persistSnapshot()
+    const prev = get().sessions.find((x) => x.id === info.id)
+    // Main dropped the conversation id (an account switch starts a new
+    // conversation), or the account changed under it: the old id must not
+    // stay in the snapshot, or a restore would --resume the old conversation.
+    const idCleared =
+      !info.claudeSessionId && !!prev && (!!prev.claudeSessionId || prev.accountId !== info.accountId)
+    set((s) => {
+      const sessionClaudeId = { ...s.sessionClaudeId }
+      if (info.claudeSessionId) sessionClaudeId[info.id] = info.claudeSessionId
+      else if (idCleared) delete sessionClaudeId[info.id]
+      return {
+        // Replace rather than merge: `authState` and `message` are cleared by
+        // being absent, and a merge would keep the stale value forever.
+        sessions: s.sessions.map((x) => (x.id === info.id ? info : x)),
+        sessionClaudeId
+      }
+    })
+    // A model change (an AI switched it) must survive a restart too.
+    if (info.claudeSessionId || idCleared || (prev && (prev.model !== info.model || prev.accountId !== info.accountId))) {
+      get().persistSnapshot()
+    }
   },
 
   // ---- Groups ----------------------------------------------------------------
@@ -720,25 +828,70 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   removeGroup: async (id) => {
-    const s = get()
-    const groups = (s.settings?.groups ?? []).filter((g) => g.id !== id)
+    const groups = (get().settings?.groups ?? []).filter((g) => g.id !== id)
     const settings = await window.api.updateSettings({ groups })
-    // Orphaned sessions fall back to 未分組.
+    get().refileDeletedGroup(id, settings)
+  },
+
+  refileDeletedGroup: (id, nextSettings) => {
+    // Read state right before committing: tabs or settings may have changed while awaiting.
+    const s = get()
+    const effectiveSettings = nextSettings ?? s.settings
+    // Orphaned sessions go to the first remaining group, so deleting a group
+    // doesn't bring back 未分組 the user may have just removed. With no
+    // groups left they fall back to 未分組, the only bucket there is.
+    const fallbackGroupId = (effectiveSettings?.groups ?? []).filter((g) => g.id !== id)[0]?.id ?? null
     const sessionGroupId = { ...s.sessionGroupId }
+    const moved: string[] = []
     for (const sid of Object.keys(sessionGroupId)) {
-      if (sessionGroupId[sid] === id) sessionGroupId[sid] = null
+      if (sessionGroupId[sid] === id) {
+        sessionGroupId[sid] = fallbackGroupId
+        moved.push(sid)
+      }
     }
     const groupLastActive = { ...s.groupLastActive }
     delete groupLastActive[groupKey(id)]
     const collapsedGroups = { ...s.collapsedGroups }
     delete collapsedGroups[groupKey(id)]
+    if (moved.length) collapsedGroups[groupKey(fallbackGroupId)] = false
     set({
-      settings,
+      ...(nextSettings ? { settings: nextSettings } : {}),
       sessionGroupId,
       groupLastActive,
       collapsedGroups,
-      selectedGroupId: s.selectedGroupId === id ? null : s.selectedGroupId
+      selectedGroupId: s.selectedGroupId === id ? fallbackGroupId : s.selectedGroupId
     })
+    for (const sid of moved) syncGroup(sid, fallbackGroupId)
+    get().persistSnapshot()
+  },
+
+  removeUngrouped: () => {
+    const s = get()
+    const groups = s.settings?.groups ?? []
+    // 未分組 is where tabs go when there is no group at all; it can't go away then.
+    if (groups.length === 0) return
+    const targetId = groups[0].id
+    const sessionGroupId = { ...s.sessionGroupId }
+    const moved: string[] = []
+    for (const x of s.sessions) {
+      if ((s.sessionGroupId[x.id] ?? null) === null) {
+        sessionGroupId[x.id] = targetId
+        moved.push(x.id)
+      }
+    }
+    const groupLastActive = { ...s.groupLastActive }
+    delete groupLastActive[groupKey(null)]
+    const collapsedGroups = { ...s.collapsedGroups }
+    delete collapsedGroups[groupKey(null)]
+    collapsedGroups[targetId] = false
+    set({
+      sessionGroupId,
+      groupLastActive,
+      collapsedGroups,
+      selectedGroupId: s.selectedGroupId === null ? targetId : s.selectedGroupId
+    })
+    for (const sid of moved) syncGroup(sid, targetId)
+    get().persistSnapshot()
   },
 
   // Click a group: select it and jump straight to its last-used session (no
@@ -764,6 +917,22 @@ export const useApp = create<AppState>((set, get) => ({
       sessionGroupId: { ...s.sessionGroupId, [sessionId]: groupId },
       collapsedGroups: { ...s.collapsedGroups, [groupKey(groupId)]: false }
     }))
+    syncGroup(sessionId, groupId)
+    get().persistSnapshot()
+  },
+
+  reorderSession: (dragId, targetId, position) => {
+    const s = get()
+    const rest = moveById(s.sessions, dragId, targetId, position)
+    if (!rest) return
+    // Dropped next to a tab = into that tab's group.
+    const groupId = s.sessionGroupId[targetId] ?? null
+    set({
+      sessions: rest,
+      sessionGroupId: { ...s.sessionGroupId, [dragId]: groupId },
+      collapsedGroups: { ...s.collapsedGroups, [groupKey(groupId)]: false }
+    })
+    syncGroup(dragId, groupId)
     get().persistSnapshot()
   },
 
@@ -840,49 +1009,6 @@ export const useApp = create<AppState>((set, get) => ({
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
-  // ---- Split panes -------------------------------------------------------------
-  splitPane: () =>
-    set((s) => {
-      // Seed the new pane with a session that isn't already on screen; a
-      // session can only live in one pane, so otherwise it opens empty and
-      // waits for the user to click a tab.
-      const shown = new Set(s.panes.filter((p): p is string => p !== null))
-      const candidate = s.sessions.find((x) => !shown.has(x.id))?.id ?? null
-      const panes = [...s.panes]
-      // No panes yet (no sessions at all): nothing meaningful to split.
-      if (panes.length === 0) return {}
-      const at = Math.min(s.focusedPane, panes.length - 1) + 1
-      panes.splice(at, 0, candidate)
-      return {
-        panes,
-        focusedPane: at,
-        activeId: candidate ?? s.activeId,
-        view: 'terminal'
-      }
-    }),
-
-  closePane: (index) =>
-    set((s) => {
-      // Closing a pane only changes the layout — the session keeps running and
-      // stays in the sidebar. Use the tab's ✕ to actually end it.
-      if (s.panes.length <= 1) return {}
-      const panes = s.panes.filter((_, i) => i !== index)
-      const focusedPane = Math.min(s.focusedPane, panes.length - 1)
-      return { panes, focusedPane, activeId: panes[focusedPane] ?? s.activeId }
-    }),
-
-  focusPane: (index) =>
-    set((s) => {
-      if (index < 0 || index >= s.panes.length) return {}
-      const activeId = s.panes[index] ?? s.activeId
-      const attention = { ...s.attention }
-      if (activeId) delete attention[activeId]
-      return { focusedPane: index, activeId, attention }
-    }),
-
-  toggleSplitDirection: () =>
-    set((s) => ({ splitDirection: s.splitDirection === 'row' ? 'col' : 'row' })),
-
   // ---- Activity + keyboard navigation ---------------------------------------------
   clearAttention: (id) =>
     set((s) => {
@@ -938,6 +1064,40 @@ export const useApp = create<AppState>((set, get) => ({
     set({ settings })
   },
 
+  setTerminalFontFamily: async (family) => {
+    const settings = await window.api.updateSettings({ terminalFontFamily: family })
+    set({ settings })
+  },
+
+  setTerminalTheme: async (theme) => {
+    const settings = await window.api.updateSettings({ terminalTheme: theme })
+    set({ settings })
+  },
+
+  setBackgroundImage: async (imagePath) => {
+    const settings = await window.api.updateSettings({ backgroundImage: imagePath })
+    set({ settings })
+    if (!imagePath.trim()) {
+      set({ backgroundImageUrl: null })
+      return
+    }
+    const url = (await window.api.readBackgroundImage?.(imagePath)) ?? null
+    set({ backgroundImageUrl: url })
+    if (!url) get().pushToast('無法讀取背景圖片（僅支援 10MB 以內的 PNG/JPG/WebP/GIF）')
+  },
+
+  setBackgroundOpacity: async (opacity) => {
+    const clamped = Math.round(Math.min(BACKGROUND_OPACITY_MAX, Math.max(BACKGROUND_OPACITY_MIN, opacity)) * 100) / 100
+    const settings = await window.api.updateSettings({ backgroundOpacity: clamped })
+    set({ settings })
+  },
+
+  setBackgroundBlur: async (blur) => {
+    const clamped = Math.min(BACKGROUND_BLUR_MAX, Math.max(BACKGROUND_BLUR_MIN, Math.round(blur)))
+    const settings = await window.api.updateSettings({ backgroundBlur: clamped })
+    set({ settings })
+  },
+
   requestSearch: () => set((s) => ({ searchRequest: s.searchRequest + 1 })),
 
   setCloseToTray: async (enabled) => {
@@ -970,6 +1130,56 @@ export const useApp = create<AppState>((set, get) => ({
     set({ settings })
   },
 
+  // ---- Setup wizard, palette, sidebar ----------------------------------------------
+  openSetup: () => set({ setupOpen: true, paletteOpen: false }),
+
+  closeSetup: async () => {
+    setupDismissed = true
+    set({ setupOpen: false })
+    if (get().settings?.setupCompleted) return
+    try {
+      set({ settings: await window.api.updateSettings({ setupCompleted: true }) })
+    } catch (e) {
+      window.api.log('warn', `setupCompleted not saved: ${(e as Error).message}`)
+    }
+  },
+
+  setPaletteOpen: (open) => set({ paletteOpen: open }),
+
+  setSidebarWidth: async (width, persist) => {
+    const w = Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(width)))
+    set({ sidebarWidth: w })
+    // Saved once on release, not on every mousemove of the drag.
+    if (persist) set({ settings: await window.api.updateSettings({ sidebarWidth: w }) })
+  },
+
+  toggleSidebar: async () => {
+    const next = !get().sidebarCollapsed
+    set({ sidebarCollapsed: next })
+    set({ settings: await window.api.updateSettings({ sidebarCollapsed: next }) })
+  },
+
+  reorderGroup: async (dragId, targetId, position) => {
+    const groups = moveById(get().settings?.groups ?? [], dragId, targetId, position)
+    if (!groups) return
+    // Show the new order at once; the settings write catches up.
+    set((s) => (s.settings ? { settings: { ...s.settings, groups } } : {}))
+    set({ settings: await window.api.updateSettings({ groups }) })
+  },
+
+  setSessionModel: async (id, model) => {
+    const info = await window.api.setSessionModel(id, model.trim())
+    if (info) get().applyStatus(info)
+  },
+
+  switchSessionAccount: async (id, accountId) => {
+    const info = await window.api.switchSessionAccount(id, accountId)
+    if (!info) return
+    get().applyStatus(info)
+    set((s) => ({ sessionAccountId: { ...s.sessionAccountId, [id]: accountId ?? 'default' } }))
+    get().persistSnapshot()
+  },
+
   // ---- Updates -------------------------------------------------------------------
   setCheckUpdatesOnLaunch: async (enabled) => {
     const settings = await window.api.updateSettings({ checkUpdatesOnLaunch: enabled })
@@ -991,4 +1201,5 @@ export const useApp = create<AppState>((set, get) => ({
       get().pushToast(`無法安裝更新：${(e as Error).message ?? e}`)
     }
   }
-}))
+}
+})

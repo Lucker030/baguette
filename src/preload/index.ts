@@ -4,15 +4,18 @@ import type {
   CreateSessionOptions,
   SessionInfo,
   ProviderMeta,
+  SkillDetail,
+  SkillDistributeResult,
   SkillInfo,
-  HookDef,
   Account,
   AccountProvider,
+  AgyRemoteStatus,
   AppPaths,
   AppSettings,
+  CreateScheduleInput,
   LoginUrlEvent,
+  ScheduledJob,
   SessionSnapshot,
-  KnowledgeEntry,
   LaunchAtLoginState,
   SessionAttentionEvent,
   SessionAuthRestartEvent,
@@ -21,6 +24,13 @@ import type {
   LanRemoteTab,
   LanState,
   McpInfo,
+  McpCli,
+  SetupAuthReport,
+  SetupEnvReport,
+  SetupMcpReport,
+  SessionExportResult,
+  SessionImportOptions,
+  SessionImportResult,
   SyncCategory,
   UpdateCheckResult
 } from '../shared/types'
@@ -38,8 +48,13 @@ const api = {
 
   // Skills
   listSkills: (): Promise<SkillInfo[]> => ipcRenderer.invoke('skills:list'),
-  createSkill: (name: string, description: string): Promise<SkillInfo> =>
-    ipcRenderer.invoke('skills:create', name, description),
+  createSkill: (name: string, description: string, content?: string): Promise<SkillInfo> =>
+    ipcRenderer.invoke('skills:create', name, description, content),
+  readSkill: (skillPath: string): Promise<SkillDetail> => ipcRenderer.invoke('skills:read', skillPath),
+  saveSkill: (skillPath: string, content: string): Promise<SkillDetail> =>
+    ipcRenderer.invoke('skills:save', skillPath, content),
+  deleteSkill: (skillPath: string): Promise<void> => ipcRenderer.invoke('skills:delete', skillPath),
+  distributeSkills: (): Promise<SkillDistributeResult> => ipcRenderer.invoke('skills:distribute'),
 
   // Settings + Claude accounts
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
@@ -57,8 +72,17 @@ const api = {
   setCurrentAccount: (id: string | null, provider?: AccountProvider): Promise<AppSettings> =>
     ipcRenderer.invoke('accounts:setCurrent', id, provider),
 
+  // Setup wizard (main/setup.ts)
+  setupCheckEnv: (): Promise<SetupEnvReport> => ipcRenderer.invoke('setup:checkEnv'),
+  setupCheckAuth: (): Promise<SetupAuthReport> => ipcRenderer.invoke('setup:checkAuth'),
+  setupCheckMcp: (): Promise<SetupMcpReport> => ipcRenderer.invoke('setup:checkMcp'),
+  /** Register baguette's MCP server with that CLI; resolves with the fresh status. */
+  setupRegisterMcp: (cli: McpCli): Promise<SetupMcpReport> => ipcRenderer.invoke('setup:registerMcp', cli),
+
   // App housekeeping
   getAppPaths: (): Promise<AppPaths> => ipcRenderer.invoke('app:paths'),
+  /** Open an existing folder in Explorer (main refuses anything else). */
+  openDir: (dirPath: string): Promise<void> => ipcRenderer.invoke('app:openDir', dirPath),
   openAppPath: (target: 'userData' | 'logs'): Promise<string> =>
     ipcRenderer.invoke('app:openPath', target),
   /** Append to the main-process log file (renderer crashes, rejected IPC). */
@@ -85,16 +109,6 @@ const api = {
   /** The user clicked a notification: switch to that session. */
   onActivateRequest: (cb: (sessionId: string) => void): Unsubscribe =>
     subscribe('session:activateRequest', cb),
-
-  // Hook 庫
-  listHooks: (): Promise<HookDef[]> => ipcRenderer.invoke('hooks:list'),
-  createHook: (input: Omit<HookDef, 'id'>): Promise<HookDef[]> =>
-    ipcRenderer.invoke('hooks:create', input),
-  updateHook: (id: string, patch: Partial<Omit<HookDef, 'id'>>): Promise<HookDef[]> =>
-    ipcRenderer.invoke('hooks:update', id, patch),
-  removeHook: (id: string): Promise<HookDef[]> => ipcRenderer.invoke('hooks:remove', id),
-  setHookEnabled: (id: string, enabled: boolean): Promise<HookDef[]> =>
-    ipcRenderer.invoke('hooks:setEnabled', id, enabled),
 
   // 內網裝置 (main/lan.ts)
   getLanState: (): Promise<LanState> => ipcRenderer.invoke('lan:state'),
@@ -126,23 +140,30 @@ const api = {
   /** Pairing finished (on either side). */
   onLanPaired: (cb: (d: { id: string; name: string }) => void): Unsubscribe => subscribe('lan:paired', cb),
 
-  listKnowledge: (): Promise<KnowledgeEntry[]> => ipcRenderer.invoke('knowledge:list'),
-  addKnowledge: (
-    fields: Partial<Pick<KnowledgeEntry, 'kind' | 'title' | 'content' | 'dbFile' | 'dbPath' | 'tags'>>
-  ): Promise<KnowledgeEntry[]> => ipcRenderer.invoke('knowledge:add', fields),
-  updateKnowledge: (
-    id: string,
-    patch: Partial<Pick<KnowledgeEntry, 'kind' | 'title' | 'content' | 'dbFile' | 'dbPath' | 'tags'>>
-  ): Promise<KnowledgeEntry[]> => ipcRenderer.invoke('knowledge:update', id, patch),
-  removeKnowledge: (id: string): Promise<KnowledgeEntry[]> =>
-    ipcRenderer.invoke('knowledge:remove', id),
-  knowledgeFilePath: (): Promise<string> => ipcRenderer.invoke('knowledge:path'),
-  /** Fires when knowledge.json changes on disk — e.g. a Claude session captured a note. */
-  onKnowledgeChanged: (cb: (items: KnowledgeEntry[]) => void): Unsubscribe =>
-    subscribe('knowledge:changed', cb),
-
-  // Native dialogs
+  // Native dialogs & appearance
   pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory'),
+  pickImage: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickImage'),
+  readBackgroundImage: (imagePath?: string): Promise<string | null> =>
+    ipcRenderer.invoke('appearance:readBackgroundImage', imagePath),
+
+  // AI Scheduled Jobs (main/scheduler.ts)
+  listSchedules: (): Promise<ScheduledJob[]> => ipcRenderer.invoke('schedules:list'),
+  createSchedule: (input: CreateScheduleInput): Promise<ScheduledJob> =>
+    ipcRenderer.invoke('schedules:create', input),
+  updateSchedule: (id: string, patch: Partial<CreateScheduleInput>): Promise<ScheduledJob | null> =>
+    ipcRenderer.invoke('schedules:update', id, patch),
+  deleteSchedule: (id: string): Promise<boolean> => ipcRenderer.invoke('schedules:delete', id),
+  toggleSchedule: (id: string, enabled: boolean): Promise<ScheduledJob | null> =>
+    ipcRenderer.invoke('schedules:toggle', id, enabled),
+  runScheduleNow: (id: string): Promise<ScheduledJob | null> => ipcRenderer.invoke('schedules:runNow', id),
+  onSchedulesChanged: (cb: (jobs: ScheduledJob[]) => void): Unsubscribe => subscribe('schedules:changed', cb),
+
+  // Official Antigravity remote-control relay (main/agy-remote.ts)
+  getAgyRemoteStatus: (): Promise<AgyRemoteStatus> => ipcRenderer.invoke('agyRemote:status'),
+  startAgyRemote: (opts?: { name?: string; sessionScoped?: boolean }): Promise<AgyRemoteStatus> =>
+    ipcRenderer.invoke('agyRemote:start', opts),
+  stopAgyRemote: (): Promise<AgyRemoteStatus> => ipcRenderer.invoke('agyRemote:stop'),
+  openAgyRemoteDashboard: (): Promise<void> => ipcRenderer.invoke('agyRemote:openDashboard'),
 
   // Clipboard (bypasses the renderer's own clipboard permissions for reliable paste/copy)
   readClipboardText: (): Promise<string> => ipcRenderer.invoke('clipboard:readText'),
@@ -171,11 +192,20 @@ const api = {
   /** Re-spawn the process in place, resuming the same conversation. */
   restartSession: (id: string): Promise<SessionInfo | null> =>
     ipcRenderer.invoke('session:restart', id),
+  /** Restart with another --model (resumed); '' = the CLI's default. */
+  setSessionModel: (id: string, model: string): Promise<SessionInfo | null> =>
+    ipcRenderer.invoke('session:setModel', id, model),
+  /** Restart under another account of the tab's CLI (null = default); a new conversation. */
+  switchSessionAccount: (id: string, accountId: string | null): Promise<SessionInfo | null> =>
+    ipcRenderer.invoke('session:switchAccount', id, accountId),
 
   // Open-tab snapshot (restore tabs across app restarts)
   getSessionSnapshot: (): Promise<SessionSnapshot> => ipcRenderer.invoke('sessions:getSnapshot'),
   saveSessionSnapshot: (snap: SessionSnapshot): Promise<void> =>
     ipcRenderer.invoke('sessions:saveSnapshot', snap),
+  exportSessions: (): Promise<SessionExportResult> => ipcRenderer.invoke('session:exportBundle'),
+  importSessions: (opts?: SessionImportOptions): Promise<SessionImportResult> =>
+    ipcRenderer.invoke('session:importBundle', opts),
 
   onData: (cb: (p: { id: string; data: string }) => void): Unsubscribe =>
     subscribe('session:data', cb),
@@ -188,6 +218,23 @@ const api = {
   bridgeOpenTabResult: (r: { reqId: string; id?: string; error?: string }): void =>
     ipcRenderer.send('bridge:openTab:result', r),
   onBridgeCloseTab: (cb: (p: { id: string }) => void): Unsubscribe => subscribe('bridge:closeTab', cb),
+  /** An AI renamed a tab (baguette_rename_tab). */
+  onBridgeRenameTab: (cb: (p: { id: string; name: string }) => void): Unsubscribe =>
+    subscribe('bridge:renameTab', cb),
+  /** An AI moved a tab to another group (null = 未分組). */
+  onBridgeMoveTab: (cb: (p: { id: string; groupId: string | null }) => void): Unsubscribe =>
+    subscribe('bridge:moveTab', cb),
+  /** An AI deleted a group; the renderer re-files its tabs like its own ✕ does. */
+  onBridgeDeleteGroup: (cb: (p: { id: string }) => void): Unsubscribe => subscribe('bridge:deleteGroup', cb),
+  /** An AI switched a tab to another account (the tab was already restarted under it). */
+  onBridgeSetTabAccount: (cb: (p: { id: string; accountId: string | null }) => void): Unsubscribe =>
+    subscribe('bridge:setTabAccount', cb),
+  /** Main changed settings on its own (an AI edited groups or the current account). */
+  onSettingsChanged: (cb: (s: AppSettings) => void): Unsubscribe => subscribe('settings:changed', cb),
+  /** Tell main a tab's display name, so the bridge lists it under the same name. */
+  setSessionName: (id: string, name: string): void => ipcRenderer.send('session:setName', id, name),
+  /** Tell main which group a tab is in, so the bridge reports it. */
+  syncSessionGroup: (id: string, groupId: string | null): void => ipcRenderer.send('session:setGroup', id, groupId),
   bridgeReady: (): void => ipcRenderer.send('bridge:ready'),
   onLoginUrl: (cb: (p: LoginUrlEvent) => void): Unsubscribe => subscribe('session:loginUrl', cb),
   /** Output started/stopped flowing — drives the sidebar's activity indicator. */

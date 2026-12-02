@@ -32,9 +32,14 @@ body {
   background: transparent;
 }
 
+.term-host {
+  padding: 8px 10px;
+  box-sizing: border-box;
+}
+
 .term-host .xterm {
   height: 100%;
-  padding: 8px 10px;
+  padding: 0;
 }
 
 /* Dragging a file over a terminal: show where the path will be typed. */

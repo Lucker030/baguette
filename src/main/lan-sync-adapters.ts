@@ -2,120 +2,111 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SyncAdapter, SyncChange } from './lan-sync'
+import { writeFileAtomic } from './atomic-write'
 
-// Storage behind LAN sync (lan-sync.ts): how each category lists, reads and
-// writes its items. Knowledge entries and hooks are JSON records keyed by id;
-// a skill is a whole folder under ~/.claude/skills keyed by folder name.
+// Storage behind LAN sync (lan-sync.ts): how a category lists, reads and
+// writes its items. Skills are the only category left (知識庫 and Hook 庫,
+// the JSON-record ones, were removed): a skill is a whole folder keyed by
+// its folder name.
 
 function sha256(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex')
 }
 
-/** JSON with object keys sorted, so equal records hash equally. */
-function stable(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
-  if (v && typeof v === 'object') {
-    const o = v as Record<string, unknown>
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
-      .join(',')}}`
-  }
-  return JSON.stringify(v)
-}
-
-/** Copy keys for records: `<id>~<6 chars of the other PC's id>`. */
-function recordCopyKey(key: string, fromId: string): string {
-  return `${key}~${fromId.replace(/[^\w]/g, '').slice(0, 6)}`.slice(0, 80)
-}
-
-// ---- JSON records (knowledge, hooks) ----
-
-export interface RecordStore<T extends { id: string }> {
-  items(): T[]
-  /** What counts as "the content" (e.g. a hook's enabled flag is local, not synced). */
-  fingerprint(item: T): unknown
-  write(put: unknown[], remove: string[]): void
-  /** The record renamed for a conflict copy. */
-  asCopy(item: T, copyKey: string, fromName: string): T
-  /** Called before any write, to keep a backup of the file. */
-  backup?(): void
-}
-
-export function recordAdapter<T extends { id: string }>(store: RecordStore<T>): SyncAdapter {
-  const hashOf = (item: unknown): string => sha256(stable(store.fingerprint(item as T)))
-  const current = (): Map<string, T> => new Map(store.items().map((i) => [i.id, i]))
-  return {
-    batch: 200,
-    async manifest() {
-      const out: Record<string, string> = {}
-      for (const [id, item] of current()) out[id] = hashOf(item)
-      return out
-    },
-    async read(keys) {
-      const items = current()
-      const out: Record<string, unknown> = {}
-      for (const k of keys) if (items.has(k)) out[k] = items.get(k)
-      return out
-    },
-    async apply(changes: SyncChange[]) {
-      const items = current()
-      const put: unknown[] = []
-      const remove: string[] = []
-      const ok = changes.map((c) => {
-        const now = items.has(c.key) ? hashOf(items.get(c.key)) : null
-        if (now !== c.expect) return false
-        if (c.payload === null) remove.push(c.key)
-        else if (typeof c.payload === 'object' && (c.payload as { id?: unknown }).id === c.key) put.push(c.payload)
-        else return false
-        return true
-      })
-      if (put.length || remove.length) {
-        store.backup?.()
-        store.write(put, remove)
-      }
-      return ok
-    },
-    hashOf,
-    copyKey: (key, from) => recordCopyKey(key, from.id),
-    asCopy: (payload, copyKey, from) => store.asCopy(payload as T, copyKey, from.name)
-  }
-}
-
-/** Keep a timestamped copy of `file` in `dir`, at most `keep` of them. */
-export function backupFile(file: string, dir: string, keep = 20): void {
-  if (!existsSync(file)) return
-  mkdirSync(dir, { recursive: true })
-  const base = file.replace(/^.*[\\/]/, '').replace(/\.json$/, '')
-  writeFileSync(join(dir, `${base}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`), readFileSync(file))
-  const mine = readdirSync(dir).filter((f) => f.startsWith(`${base}-`)).sort()
-  for (const old of mine.slice(0, Math.max(0, mine.length - keep))) rmSync(join(dir, old), { force: true })
-}
-
 // ---- skills (folders) ----
 
+/** Per target folder, the skills distributeSkills put there (and so may take away). */
+export const MANAGED_FILE = '.baguette-managed.json'
+
+function readManaged(target: string): string[] {
+  try {
+    const v = JSON.parse(readFileSync(join(target, MANAGED_FILE), 'utf8')) as unknown
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function isLink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/** A file of a skill that is worth copying to an AI's folder. */
+function distributable(rel: string): boolean {
+  return rel.split('/').every((seg) => !seg.startsWith('.') && seg !== 'node_modules')
+}
+
 /**
- * Copy each skill's SKILL.md from `src` into every AI's skill folder — what
+ * Copy each skill folder from `src` into every AI's skill folder — what
  * ~/.agents/skills/install.ps1 does on the user's main PC, done here so a PC
  * that received skills by sync (and has no install.ps1) can use them too.
- * Scripts stay in `src`; the copies point back at them. Returns the names.
+ *
+ * The whole folder goes (scripts/, references/ ...): a SKILL.md alone that
+ * points at `scripts/run.ps1` is broken in the copy. Each copy is staged in
+ * a hidden temp folder of the target and renamed into place, so an AI never
+ * sees half a skill.
+ *
+ * Each target keeps a list of what was put there (MANAGED_FILE). A name on
+ * that list that is gone from `src` was deleted in the library, so its copy
+ * is removed; anything never on the list (Claude Code's `synced`, a skill
+ * the user made in one CLI's folder by hand) is never touched.
  */
-export function distributeSkills(src: string, targets: string[]): string[] {
-  if (!existsSync(src)) return []
-  const names: string[] = []
-  for (const name of readdirSync(src)) {
-    const md = join(src, name, 'SKILL.md')
-    if (name.startsWith('.') || !safeSegment(name) || !existsSync(md)) continue
-    const st = lstatSync(join(src, name))
-    if (!st.isDirectory() || st.isSymbolicLink()) continue
-    for (const t of targets) {
-      mkdirSync(join(t, name), { recursive: true })
-      writeFileSync(join(t, name, 'SKILL.md'), readFileSync(md))
+export function distributeSkills(src: string, targets: string[]): { distributed: string[]; removed: string[] } {
+  const distributed: string[] = []
+  // Present in src but not copyable this run (a link inside, over the
+  // limits): its old copies are left alone rather than removed.
+  const kept: string[] = []
+  const skills: { name: string; files: { path: string; abs: string }[] }[] = []
+  if (existsSync(src)) {
+    for (const name of readdirSync(src)) {
+      if (name.startsWith('.') || name === 'synced' || !safeSegment(name)) continue
+      const dir = join(src, name)
+      const st = lstatSync(dir)
+      if (!st.isDirectory() || st.isSymbolicLink() || !existsSync(join(dir, 'SKILL.md')) || isLink(join(dir, 'SKILL.md'))) continue
+      try {
+        skills.push({ name, files: scanSkill(dir).filter((f) => distributable(f.path)) })
+        distributed.push(name)
+      } catch {
+        kept.push(name)
+      }
     }
-    names.push(name)
   }
-  return names
+
+  const removed = new Set<string>()
+  for (const t of targets) {
+    mkdirSync(t, { recursive: true })
+    const prev = readManaged(t)
+    for (const { name, files } of skills) {
+      const dest = join(t, name)
+      if (isLink(dest)) continue // the user linked it there themselves
+      const staging = join(t, `.baguette-tmp-${randomBytes(6).toString('hex')}`)
+      try {
+        for (const f of files) {
+          const p = join(staging, ...f.path.split('/'))
+          mkdirSync(dirname(p), { recursive: true })
+          writeFileSync(p, readFileSync(f.abs))
+        }
+        rmSync(dest, { recursive: true, force: true })
+        renameSync(staging, dest)
+      } finally {
+        rmSync(staging, { recursive: true, force: true })
+      }
+    }
+    const live = new Set([...distributed, ...kept].map((n) => n.toLowerCase()))
+    for (const old of prev) {
+      if (live.has(old.toLowerCase()) || old === 'synced' || old.startsWith('.') || !safeSegment(old)) continue
+      const dir = join(t, old)
+      if (!existsSync(dir) || isLink(dir)) continue
+      rmSync(dir, { recursive: true, force: true })
+      removed.add(old)
+    }
+    writeFileAtomic(join(t, MANAGED_FILE), JSON.stringify([...distributed, ...kept.filter((n) => prev.includes(n))]))
+  }
+  return { distributed, removed: [...removed] }
 }
 
 export const SKILL_LIMITS = { files: 500, fileBytes: 4 * 1024 * 1024, totalBytes: 5 * 1024 * 1024 }

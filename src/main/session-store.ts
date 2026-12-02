@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PersistedTab, SessionSnapshot } from '../shared/types'
+import { MODEL_NAME_RE } from '../shared/types'
 import { writeFileAtomic } from './atomic-write'
 
 // Persist the set of open session tabs so the app can reopen them on the next
@@ -26,7 +27,9 @@ function normalizeTab(t: Partial<PersistedTab>): PersistedTab | null {
     groupId: typeof t.groupId === 'string' ? t.groupId : null,
     name: typeof t.name === 'string' ? t.name : undefined,
     accountId: typeof t.accountId === 'string' ? t.accountId : undefined,
-    claudeSessionId: typeof t.claudeSessionId === 'string' ? t.claudeSessionId : undefined
+    claudeSessionId: typeof t.claudeSessionId === 'string' ? t.claudeSessionId : undefined,
+    // Reaches `--model` on restore, so only something shaped like a model id.
+    model: typeof t.model === 'string' && MODEL_NAME_RE.test(t.model) ? t.model : undefined
   }
 }
 

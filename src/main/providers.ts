@@ -369,12 +369,18 @@ export function toWslPath(winPath: string): string {
  *   the `env`-set variable survives untouched into the real process.
  *
  * A WSL shell tab is `wsl.exe --cd <dir>`: the distro's own default shell.
+ *
+ * `extraEnv` (e.g. BAGUETTE_SESSION_ID, so an AI in the tab can find out
+ * which tab it is) reaches a Windows launch through the pty's env like any
+ * other variable; a WSL launch gets it in the same `env K=V` prefix as the
+ * account dir. See wslEnvPairs for what is allowed through.
  */
 export function resolveLaunch(
   id: Provider,
   cwd: string,
   extraArgs: string[] = [],
-  accountEnv?: { name: string; dir: string }
+  accountEnv?: { name: string; dir: string },
+  extraEnv?: Record<string, string>
 ): ResolvedProvider | null {
   const choice = chooseRuntime(id)
   if (!choice) return null
@@ -386,22 +392,45 @@ export function resolveLaunch(
   const args = ['--cd', toWslPath(cwd)]
   if (id === 'shell') return { command: wsl, args }
   args.push('--')
-  if (accountEnv) args.push('env', `${accountEnv.name}=${toWslPath(accountEnv.dir)}`)
+  const env = wslEnvPairs(accountEnv, extraEnv)
+  if (env.length) args.push('env', ...env)
   args.push('bash', '-lic', wslExec(CLI_NAMES[id], extraArgs))
   return { command: wsl, args }
+}
+
+/**
+ * `K=V` words for `env` in a WSL launch. These sit outside the `-lic`
+ * payload but wsl.exe still re-parses its reconstructed command line through
+ * a shell (see resolveLaunch), so extra variables are held to a plain name
+ * and a value made of characters no shell treats specially; anything else is
+ * dropped rather than quoted and hoped for. (Account dirs are app-made paths
+ * and keep going through as they always have.)
+ */
+export function wslEnvPairs(
+  accountEnv?: { name: string; dir: string },
+  extraEnv?: Record<string, string>
+): string[] {
+  const out: string[] = []
+  if (accountEnv) out.push(`${accountEnv.name}=${toWslPath(accountEnv.dir)}`)
+  for (const [k, v] of Object.entries(extraEnv ?? {})) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && /^[\w.:@/+-]*$/.test(v)) out.push(`${k}=${v}`)
+  }
+  return out
 }
 
 /** Claude's launch — see resolveLaunch. */
 export function resolveClaudeLaunch(
   cwd: string,
   claudeConfigDir?: string,
-  extraArgs: string[] = []
+  extraArgs: string[] = [],
+  extraEnv?: Record<string, string>
 ): ResolvedProvider | null {
   return resolveLaunch(
     'claude',
     cwd,
     extraArgs,
-    claudeConfigDir ? { name: 'CLAUDE_CONFIG_DIR', dir: claudeConfigDir } : undefined
+    claudeConfigDir ? { name: 'CLAUDE_CONFIG_DIR', dir: claudeConfigDir } : undefined,
+    extraEnv
   )
 }
 

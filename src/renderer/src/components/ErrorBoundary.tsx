@@ -18,7 +18,7 @@ interface State {
  * Without this, a thrown render anywhere — a library panel, one terminal's
  * chrome — unmounts the entire React tree, terminals included, and the window
  * goes empty with no explanation. Each screen gets its own boundary, so a
- * broken 知識庫 still leaves every terminal running and visible, and the
+ * broken library screen still leaves every terminal running and visible, and the
  * failure is written to the main-process log where it can be found later.
  */
 export class ErrorBoundary extends Component<Props, State> {

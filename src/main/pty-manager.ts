@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { shell } from 'electron'
 import type { CreateSessionOptions, SessionInfo, SessionLaunch } from '../shared/types'
-import { ACCOUNT_DIR_ENV, isAccountProvider } from '../shared/types'
+import { ACCOUNT_DIR_ENV, MODEL_NAME_RE, isAccountProvider } from '../shared/types'
 import { ActivityTracker } from './activity'
 import { AUTH_TAIL_KEEP, classifyAuthOutput, watchCredentials } from './auth-watch'
 import { modeArgs } from './launch-mode'
@@ -36,6 +36,11 @@ function stripAnsi(data: string): string {
     .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
   /* eslint-enable no-control-regex */
 }
+
+/** If a `--resume`/`--continue` relaunch exits non-zero quickly, fall back once to a fresh session. */
+const FAST_RESUME_FAIL_MS = 8_000
+/** Reset alt-screen, bracketed paste, mouse tracking, and cursor visibility before relaunching. */
+const TERM_RESET = '\x1b[?1049l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h'
 
 // node-pty is a native module shipped as a prebuilt binary. Load it lazily so a
 // missing/incompatible binary degrades gracefully instead of crashing the app.
@@ -110,6 +115,16 @@ function launchArgs(
   return { extraArgs: [] }
 }
 
+/**
+ * `--model <model>` for the CLIs that take one (Claude Code, Codex, agy all
+ * spell it the same). A name that doesn't look like a model id is dropped:
+ * in WSL it ends up inside a `bash -lic` payload (quoted, but still).
+ */
+export function modelArgs(provider: CreateSessionOptions['provider'], model: string | undefined): string[] {
+  if (!model || !MODEL_NAME_RE.test(model)) return []
+  return provider === 'claude' || provider === 'codex' || provider === 'antigravity' ? ['--model', model] : []
+}
+
 /** Providers that get a startup banner, and the label it's shown under. */
 const BANNER_LABELS: Partial<Record<CreateSessionOptions['provider'], string>> = {
   claude: 'Claude',
@@ -181,11 +196,19 @@ interface Session {
   authFlaggedAt?: number
   /** Last time the user typed into this tab — see onCredentialsChanged. */
   lastInputAt?: number
+  /** Timestamp of the current pty spawn, used to detect immediate resume failures. */
+  launchedAt?: number
+  /** Guard against looping if fresh fallback also fails. */
+  triedFreshFallback?: boolean
 }
 
 export class PtyManager extends EventEmitter {
   private sessions = new Map<string, Session>()
   private counter = 0
+
+  constructor(private readonly ptyOverride?: PtyModule) {
+    super()
+  }
   /**
    * Transcript filenames already attributed to some session by
    * discoverClaudeSessionId, across every tab in every cwd. Without this, two
@@ -202,8 +225,17 @@ export class PtyManager extends EventEmitter {
     const id = `s${++this.counter}-${Date.now().toString(36)}`
     const cwd = opts.cwd || os.homedir()
     const launch = opts.launch ?? { kind: 'new' }
+    const model = opts.model && MODEL_NAME_RE.test(opts.model) ? opts.model : undefined
     const session: Session = {
-      info: { id, provider: opts.provider, cwd, status: 'starting', ...(opts.readOnly ? { readOnly: true } : {}) },
+      info: {
+        id,
+        provider: opts.provider,
+        cwd,
+        status: 'starting',
+        ...(opts.readOnly ? { readOnly: true } : {}),
+        ...(model ? { model } : {}),
+        ...(opts.accountId && opts.accountId !== 'default' ? { accountId: opts.accountId } : {})
+      },
       pty: null,
       loginUrlBuffer: '',
       loginUrlDone: !opts.autoOpenLoginUrl,
@@ -211,7 +243,8 @@ export class PtyManager extends EventEmitter {
       attached: false,
       opts: { ...opts, cwd },
       launch,
-      authTail: ''
+      authTail: '',
+      triedFreshFallback: false
     }
     this.sessions.set(id, session)
     this.launch(session, launch, { cols: opts.cols, rows: opts.rows })
@@ -238,9 +271,9 @@ export class PtyManager extends EventEmitter {
     const { opts, info } = session
     const { id, cwd } = info
     const { extraArgs: resumeArgs, claudeSessionId } = launchArgs(opts.provider, launch)
-    // Permission flags go BEFORE the launch args: `codex resume <id>` is a
-    // subcommand, and its global flags have to precede it.
-    const extraArgs = [...modeArgs(opts), ...resumeArgs]
+    // Permission and model flags go BEFORE the launch args: `codex resume
+    // <id>` is a subcommand, and its global flags have to precede it.
+    const extraArgs = [...modeArgs(opts), ...modelArgs(opts.provider, opts.model), ...resumeArgs]
     if (claudeSessionId) info.claudeSessionId = claudeSessionId
     session.launch = launch
 
@@ -254,31 +287,35 @@ export class PtyManager extends EventEmitter {
     // Non-Claude account: the CLI's own config-dir variable (CODEX_HOME,
     // COPILOT_HOME) pointed at that account's folder. Claude's goes through
     // claudeConfigDir, which several Claude-only features also key off.
+    const accountEnvName =
+      opts.provider !== 'claude' && isAccountProvider(opts.provider) ? ACCOUNT_DIR_ENV[opts.provider] : undefined
     const accountEnv =
-      opts.accountDir && opts.provider !== 'claude' && isAccountProvider(opts.provider)
-        ? { name: ACCOUNT_DIR_ENV[opts.provider], dir: opts.accountDir }
-        : undefined
+      opts.accountDir && accountEnvName ? { name: accountEnvName, dir: opts.accountDir } : undefined
 
+    // Also handed to a WSL launch explicitly: Windows env doesn't cross into
+    // the distro, and the MCP server reads it there to know its own tab.
+    const extraEnv = { BAGUETTE_SESSION_ID: id }
     const resolved = opts.command
       ? { command: opts.command, args: opts.commandArgs ?? [] }
       : opts.provider === 'claude'
-        ? resolveClaudeLaunch(cwd, opts.claudeConfigDir, extraArgs)
-        : resolveLaunch(opts.provider, cwd, extraArgs, accountEnv)
+        ? resolveClaudeLaunch(cwd, opts.claudeConfigDir, extraArgs, extraEnv)
+        : resolveLaunch(opts.provider, cwd, extraArgs, accountEnv, extraEnv)
     if (!resolved) {
       fail(`找不到「${opts.provider}」對應的執行檔，請先安裝或加入 PATH。`)
       return
     }
 
-    loadPty()
-    if (!ptyMod) {
+    const ptyApi = this.ptyOverride ?? (loadPty(), ptyMod)
+    if (!ptyApi) {
       fail(`無法載入終端機原生模組 (node-pty)：${ptyLoadError ?? 'unknown'}`)
       return
     }
 
     // Per-account Claude config lives in an isolated CLAUDE_CONFIG_DIR so
     // multiple Claude logins can coexist; omitted → the built-in ~/.claude.
-    // BAGUETTE_SESSION_ID lets anything the CLI spawns (a Claude Code hook,
-    // a script) find out which tab it is running in. Nothing reads it yet.
+    // BAGUETTE_SESSION_ID lets anything the CLI spawns find out which tab it
+    // is running in — the MCP server (mcp.ts) uses it so an AI can rename or
+    // move its own tab without being told its id.
     const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color', BAGUETTE_SESSION_ID: id }
     if (opts.provider === 'claude' && opts.claudeConfigDir) {
       env.CLAUDE_CONFIG_DIR = opts.claudeConfigDir
@@ -292,7 +329,7 @@ export class PtyManager extends EventEmitter {
     // Report it the same way as the other two failure paths instead.
     let pty: IPty
     try {
-      pty = ptyMod.spawn(resolved.command, resolved.args, {
+      pty = ptyApi.spawn(resolved.command, resolved.args, {
         name: 'xterm-256color',
         cols: size.cols ?? 80,
         rows: size.rows ?? 24,
@@ -305,6 +342,7 @@ export class PtyManager extends EventEmitter {
     }
 
     session.pty = pty
+    session.launchedAt = Date.now()
     session.lastSize = { cols: size.cols ?? 80, rows: size.rows ?? 24 }
     info.status = 'running'
     info.message = undefined
@@ -354,15 +392,19 @@ export class PtyManager extends EventEmitter {
       onAttention: (reason) => this.emit('attention', { id, reason })
     })
 
+    let launchSnippet = ''
     pty.onData((data) => {
       // A restart replaced this pty; whatever the old one still flushes while
       // dying must not be mixed into the new process's stream.
       if (session.pty !== pty) return
       session.activity?.output(data)
+      const needsStripped = !session.loginUrlDone || opts.provider === 'claude' || launch.kind !== 'new'
+      const stripped = needsStripped ? stripAnsi(data) : ''
+      if (launchSnippet.length < 2048 && stripped) {
+        launchSnippet = (launchSnippet + stripped).slice(0, 2048)
+      }
       if (!session.loginUrlDone) {
-        session.loginUrlBuffer = (session.loginUrlBuffer + stripAnsi(data)).slice(
-          -LOGIN_URL_SCAN_LIMIT
-        )
+        session.loginUrlBuffer = (session.loginUrlBuffer + stripped).slice(-LOGIN_URL_SCAN_LIMIT)
         const match = session.loginUrlBuffer.match(LOGIN_URL_RE)
         if (match) {
           session.loginUrlDone = true
@@ -375,12 +417,37 @@ export class PtyManager extends EventEmitter {
           session.loginUrlDone = true
         }
       }
-      if (opts.provider === 'claude') this.trackAuth(session, stripAnsi(data))
+      if (opts.provider === 'claude') this.trackAuth(session, stripped)
       notifyClaudeOutput?.()
       this.pushOutput(session, id, data)
     })
     pty.onExit(({ exitCode }) => {
       if (session.pty !== pty) return // superseded by restart()
+      // `--continue` / `--resume` / `resume --last` exits immediately when no
+      // resumable conversation exists yet (common right after a model switch on
+      // an untouched tab). Fall back once to a fresh launch keeping `--model`.
+      const fastResumeFail =
+        exitCode !== 0 &&
+        launch.kind !== 'new' &&
+        !session.triedFreshFallback &&
+        Date.now() - (session.launchedAt ?? 0) < FAST_RESUME_FAIL_MS &&
+        classifyAuthOutput(launchSnippet) !== 'needsLogin'
+      if (fastResumeFail) {
+        session.triedFreshFallback = true
+        session.pty = null
+        session.cancelDiscovery?.()
+        session.activity?.dispose()
+        session.info.claudeSessionId = undefined
+        session.lastInputAt = undefined
+        this.pushOutput(
+          session,
+          id,
+          `${TERM_RESET}\r\n\x1b[2m[baguette] 找不到可接續的舊對話，改以新對話啟動…\x1b[0m\r\n`
+        )
+        this.launch(session, { kind: 'new' }, session.lastSize ?? {})
+        this.emit('status', info)
+        return
+      }
       info.status = 'exited'
       info.message = `行程結束 (exit ${exitCode})`
       // The child is gone; drop the handle so a later write/resize/kill can't
@@ -470,6 +537,25 @@ export class PtyManager extends EventEmitter {
   restart(id: string, why = '重新啟動'): SessionInfo | null {
     const session = this.sessions.get(id)
     if (!session) return null
+    // Reopen the exact conversation when we know it. Without an id, a tab
+    // that has been talked to (or was continuing something) continues the
+    // folder's latest conversation — Codex and agy never get an id, so this
+    // is how the sidebar's ↻ resumes them. Only a tab nobody ever typed into
+    // starts fresh: asking for --continue there would attach it to some
+    // other conversation in the same folder.
+    const sid = session.info.claudeSessionId
+    const hadConversation = Boolean(session.lastInputAt) || session.launch.kind !== 'new'
+    const launch: SessionLaunch = sid
+      ? { kind: 'resume', sessionId: sid }
+      : hadConversation
+        ? { kind: 'continue' }
+        : { kind: 'new' }
+    return this.relaunch(session, launch, why)
+  }
+
+  /** Stop the old process (if any) and launch again in place. */
+  private relaunch(session: Session, launch: SessionLaunch, why: string): SessionInfo {
+    session.triedFreshFallback = false
     const old = session.pty
     session.pty = null
     session.cancelDiscovery?.()
@@ -481,21 +567,94 @@ export class PtyManager extends EventEmitter {
         /* already gone */
       }
     }
-    // Reopen the exact conversation when we know it. Without an id, a tab
-    // that had been continuing something keeps continuing it; a brand-new tab
-    // that never got as far as a first message just starts fresh — asking
-    // for --continue there would attach it to some other conversation in
-    // the same folder.
-    const sid = session.info.claudeSessionId
-    const launch: SessionLaunch = sid
-      ? { kind: 'resume', sessionId: sid }
-      : session.launch.kind === 'new'
-        ? { kind: 'new' }
-        : { kind: 'continue' }
-    this.pushOutput(session, id, `\r\n\x1b[2m[baguette] ${why}…\x1b[0m\r\n`)
+    const { id } = session.info
+    this.pushOutput(session, id, `${TERM_RESET}\r\n\x1b[2m[baguette] ${why}…\x1b[0m\r\n`)
     this.launch(session, launch, session.lastSize ?? {})
     this.emit('status', session.info)
     return session.info
+  }
+
+  /**
+   * Switch a tab's model (an AI asked through the bridge): restart the CLI
+   * with `--model`, resuming its conversation the same way restart() does.
+   * '' drops the override, back to the CLI's own default model.
+   * Returns null for an unknown tab; throws for a name that isn't a model id.
+   */
+  setModel(id: string, model: string): SessionInfo | null {
+    const session = this.sessions.get(id)
+    if (!session) return null
+    if (model === '') {
+      session.opts = { ...session.opts, model: undefined }
+      delete session.info.model
+      return this.restart(id, '恢復預設模型')
+    }
+    if (!MODEL_NAME_RE.test(model)) throw new Error(`not a model name: ${model.slice(0, 40)}`)
+    session.opts = { ...session.opts, model }
+    session.info.model = model
+    return this.restart(id, `切換模型為 ${model}`)
+  }
+
+  /**
+   * Turn a tab's read-only mode on or off (an AI asked through the bridge):
+   * the permission flags are launch arguments (launch-mode.ts), so this
+   * restarts the CLI, resuming its conversation the same way restart() does.
+   * Returns null for an unknown tab; throws for a shell tab, which has no
+   * read-only mode to switch.
+   */
+  setReadOnly(id: string, readOnly: boolean): SessionInfo | null {
+    const session = this.sessions.get(id)
+    if (!session) return null
+    if (session.info.provider === 'shell') throw new Error('Shell 分頁不支援唯讀切換')
+    if (Boolean(session.opts.readOnly) === readOnly) return session.info
+    session.opts = { ...session.opts, readOnly }
+    if (readOnly) session.info.readOnly = true
+    else delete session.info.readOnly
+    return this.restart(id, readOnly ? '切換為唯讀模式' : '解除唯讀模式')
+  }
+
+  /**
+   * Run a tab under another account of its CLI. The old conversation lives
+   * in the old account's folder, which the new account can't see, so this
+   * starts a new conversation rather than resuming. `next` comes resolved
+   * from main (an account id plus the dir the CLI reads it from).
+   */
+  switchAccount(
+    id: string,
+    next: { accountId?: string; claudeConfigDir?: string; accountDir?: string }
+  ): SessionInfo | null {
+    const session = this.sessions.get(id)
+    if (!session) return null
+    // Already there: nothing to switch, and restarting would throw away the
+    // conversation for nothing. ('default' and no id are the same account.)
+    const acct = (a: string | undefined): string | undefined => (a && a !== 'default' ? a : undefined)
+    const { opts } = session
+    if (
+      acct(opts.accountId) === acct(next.accountId) &&
+      opts.claudeConfigDir === next.claudeConfigDir &&
+      opts.accountDir === next.accountDir
+    ) {
+      return session.info
+    }
+    session.opts = {
+      ...session.opts,
+      accountId: next.accountId,
+      claudeConfigDir: next.claudeConfigDir,
+      accountDir: next.accountDir
+    }
+    if (acct(next.accountId)) session.info.accountId = next.accountId
+    else delete session.info.accountId
+    session.info.claudeSessionId = undefined
+    session.info.authState = undefined
+    // Everything learned about the old account's conversation goes too. In
+    // particular lastInputAt: restart() reads it as "this tab has a
+    // conversation" and would --continue, attaching whatever conversation
+    // the NEW account last had in this folder.
+    session.lastInputAt = undefined
+    session.authFlaggedAt = undefined
+    session.authTail = ''
+    const info = this.relaunch(session, { kind: 'new' }, `切換帳號為 ${next.accountId ?? '預設帳號'}`)
+    if (session.opts.provider === 'claude') void this.ensureCredentialsWatch(next.claudeConfigDir)
+    return info
   }
 
   /**

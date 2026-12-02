@@ -12,9 +12,12 @@ import { join } from 'node:path'
 // which() also reads the machine's live PATH from the registry via
 // `reg query`. Block that here so these tests see only the PATH they set —
 // otherwise a real python.exe on the test machine's PATH would be "found".
+// A fake wsl.exe (see the extraEnv tests) answers the synchronous WSL probe
+// as a distro that has claude installed.
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
-  execFileSync: () => {
+  execFileSync: (file: string) => {
+    if (/wsl(\.exe)?$/i.test(String(file))) return '/home/me/.local/bin/claude\n__baguette_probe_done__\n'
     throw new Error('registry lookup disabled in tests')
   }
 }))
@@ -177,6 +180,55 @@ describe('which', () => {
     process.env.PATH = join(root, 'nope')
     const { which } = await import('./providers')
     expect(which('definitely-not-installed')).toBeUndefined()
+  })
+})
+
+describe('extraEnv in a WSL launch', () => {
+  it('builds env K=V words: account dir first, then valid extras only', async () => {
+    const { wslEnvPairs } = await import('./providers')
+    expect(wslEnvPairs({ name: 'CODEX_HOME', dir: 'C:\\acc\\x' }, { BAGUETTE_SESSION_ID: 's3-mabc12' })).toEqual([
+      'CODEX_HOME=/mnt/c/acc/x',
+      'BAGUETTE_SESSION_ID=s3-mabc12'
+    ])
+    // Anything a shell could read as more than a word is dropped.
+    expect(wslEnvPairs(undefined, { OK: 'a', 'BAD-NAME': 'x', EVIL: '$(id)', SPACE: 'a b', QUOTE: "a'b" })).toEqual(['OK=a'])
+    expect(wslEnvPairs()).toEqual([])
+  })
+
+  it('passes BAGUETTE_SESSION_ID through `env` before bash -lic', async () => {
+    if (process.platform !== 'win32') return // wsl.exe only exists on Windows
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'wsl.exe'), '')
+    process.env.PATH = bin
+    process.env.PATHEXT = '.EXE'
+    const { resolveClaudeLaunch, setRuntimePrefs } = await import('./providers')
+    setRuntimePrefs({ claude: 'wsl' })
+    const r = resolveClaudeLaunch('C:\\work', 'C:\\acc\\research', ['--continue'], { BAGUETTE_SESSION_ID: 's1-abc' })
+    expect(r?.command.toLowerCase()).toBe(join(bin, 'wsl.exe').toLowerCase())
+    expect(r?.args).toEqual([
+      '--cd',
+      '/mnt/c/work',
+      '--',
+      'env',
+      'CLAUDE_CONFIG_DIR=/mnt/c/acc/research',
+      'BAGUETTE_SESSION_ID=s1-abc',
+      'bash',
+      '-lic',
+      "exec claude '--continue'"
+    ])
+  })
+
+  it('needs no env prefix when there is nothing to pass', async () => {
+    if (process.platform !== 'win32') return
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'wsl.exe'), '')
+    process.env.PATH = bin
+    process.env.PATHEXT = '.EXE'
+    const { resolveLaunch, setRuntimePrefs } = await import('./providers')
+    setRuntimePrefs({ claude: 'wsl' })
+    expect(resolveLaunch('claude', 'C:\\work')?.args).toEqual(['--cd', '/mnt/c/work', '--', 'bash', '-lic', 'exec claude'])
   })
 })
 

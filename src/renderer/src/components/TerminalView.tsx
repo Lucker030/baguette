@@ -4,31 +4,116 @@ import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { quoteForShell } from '../pathText'
 import { useApp } from '../store/sessions'
 import { matchShortcut } from '../shortcuts'
+import type { TerminalTheme } from '@shared/types'
 
-const THEME = {
-  background: '#0d1117',
-  foreground: '#e6edf3',
-  cursor: '#e6edf3',
-  selectionBackground: '#264f78',
-  black: '#484f58',
-  red: '#ff7b72',
-  green: '#3fb950',
-  yellow: '#d29922',
-  blue: '#58a6ff',
-  magenta: '#bc8cff',
-  cyan: '#39c5cf',
-  white: '#b1bac4',
-  brightBlack: '#6e7681',
-  brightRed: '#ffa198',
-  brightGreen: '#56d364',
-  brightYellow: '#e3b341',
-  brightBlue: '#79c0ff',
-  brightMagenta: '#d2a8ff',
-  brightCyan: '#56d4dd',
-  brightWhite: '#f0f6fc'
+const FALLBACK_FONTS =
+  "'Cascadia Code', Consolas, 'Sarasa Mono TC', 'Noto Sans Mono CJK TC', 'MingLiU', 'Courier New', monospace"
+
+function buildFontFamily(custom?: string): string {
+  const c = custom?.trim()
+  if (!c) return FALLBACK_FONTS
+  const quoted = /[,\s]/.test(c) && !/^['"].*['"]$/.test(c) ? `'${c.replace(/'/g, "\\'")}'` : c
+  return `${quoted}, ${FALLBACK_FONTS}`
+}
+
+const THEMES: Record<TerminalTheme, Record<string, string>> = {
+  'github-dark': {
+    background: '#0d1117',
+    foreground: '#e6edf3',
+    cursor: '#e6edf3',
+    selectionBackground: '#264f78',
+    black: '#484f58',
+    red: '#ff7b72',
+    green: '#3fb950',
+    yellow: '#d29922',
+    blue: '#58a6ff',
+    magenta: '#bc8cff',
+    cyan: '#39c5cf',
+    white: '#b1bac4',
+    brightBlack: '#6e7681',
+    brightRed: '#ffa198',
+    brightGreen: '#56d364',
+    brightYellow: '#e3b341',
+    brightBlue: '#79c0ff',
+    brightMagenta: '#d2a8ff',
+    brightCyan: '#56d4dd',
+    brightWhite: '#f0f6fc'
+  },
+  'tokyo-night': {
+    background: '#1a1b26',
+    foreground: '#c0caf5',
+    cursor: '#c0caf5',
+    selectionBackground: '#33467c',
+    black: '#15161e',
+    red: '#f7768e',
+    green: '#9ece6a',
+    yellow: '#e0af68',
+    blue: '#7aa2f7',
+    magenta: '#bb9af7',
+    cyan: '#7dcfff',
+    white: '#a9b1d6',
+    brightBlack: '#414868',
+    brightRed: '#f7768e',
+    brightGreen: '#9ece6a',
+    brightYellow: '#e0af68',
+    brightBlue: '#7aa2f7',
+    brightMagenta: '#bb9af7',
+    brightCyan: '#7dcfff',
+    brightWhite: '#c0caf5'
+  },
+  nord: {
+    background: '#2e3440',
+    foreground: '#d8dee9',
+    cursor: '#d8dee9',
+    selectionBackground: '#434c5e',
+    black: '#3b4252',
+    red: '#bf616a',
+    green: '#a3be8c',
+    yellow: '#ebcb8b',
+    blue: '#81a1c1',
+    magenta: '#b48ead',
+    cyan: '#88c0d0',
+    white: '#e5e9f0',
+    brightBlack: '#4c566a',
+    brightRed: '#bf616a',
+    brightGreen: '#a3be8c',
+    brightYellow: '#ebcb8b',
+    brightBlue: '#81a1c1',
+    brightMagenta: '#b48ead',
+    brightCyan: '#8fbcbb',
+    brightWhite: '#eceff4'
+  },
+  'pure-black': {
+    background: '#000000',
+    foreground: '#f0f6fc',
+    cursor: '#f0f6fc',
+    selectionBackground: '#264f78',
+    black: '#484f58',
+    red: '#ff7b72',
+    green: '#3fb950',
+    yellow: '#d29922',
+    blue: '#58a6ff',
+    magenta: '#bc8cff',
+    cyan: '#39c5cf',
+    white: '#b1bac4',
+    brightBlack: '#6e7681',
+    brightRed: '#ffa198',
+    brightGreen: '#56d364',
+    brightYellow: '#e3b341',
+    brightBlue: '#79c0ff',
+    brightMagenta: '#d2a8ff',
+    brightCyan: '#56d4dd',
+    brightWhite: '#ffffff'
+  }
+}
+
+function resolveTheme(name: TerminalTheme | undefined, transparent: boolean): Record<string, string> {
+  const base = THEMES[name ?? 'github-dark'] ?? THEMES['github-dark']
+  return transparent ? { ...base, background: 'rgba(0, 0, 0, 0)' } : base
 }
 
 const SEARCH_DECORATIONS = {
@@ -57,6 +142,7 @@ function fitIfShown(host: HTMLElement | null, fit: FitAddon | null): boolean {
 
 export function TerminalView({ id, active }: { id: string; active: boolean }): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null)
+  const innerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const searchRef = useRef<SearchAddon | null>(null)
@@ -68,6 +154,9 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
   const sentRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 })
 
   const fontSize = useApp((s) => s.terminalFontSize)
+  const fontFamilySetting = useApp((s) => s.settings?.terminalFontFamily ?? '')
+  const themeSetting = useApp((s) => s.settings?.terminalTheme ?? 'github-dark')
+  const hasBgImage = useApp((s) => Boolean(s.backgroundImageUrl))
   const searchRequest = useApp((s) => s.searchRequest)
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -76,15 +165,23 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
 
   useEffect(() => {
     const host = hostRef.current
-    if (!host) return
+    const inner = innerRef.current
+    if (!host || !inner) return
 
+    const state = useApp.getState()
+    const windowsBuild = state.windowsBuild
+    const transparent = Boolean(state.backgroundImageUrl)
     const term = new Terminal({
-      fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
-      fontSize: useApp.getState().terminalFontSize,
+      fontFamily: buildFontFamily(state.settings?.terminalFontFamily),
+      fontSize: state.terminalFontSize,
       lineHeight: 1.2,
       cursorBlink: true,
       allowProposedApi: true,
-      theme: THEME,
+      allowTransparency: true,
+      ...(typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')
+        ? { windowsPty: { backend: 'conpty', ...(windowsBuild ? { buildNumber: windowsBuild } : {}) } }
+        : {}),
+      theme: resolveTheme(state.settings?.terminalTheme, transparent),
       scrollback: 5000
     })
     const fit = new FitAddon()
@@ -100,10 +197,24 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
     // twice. Unicode 11 widths match what the CLI assumes.
     term.loadAddon(new Unicode11Addon())
     term.unicode.activeVersion = '11'
-    term.open(host)
+    term.open(inner)
+    let webgl: WebglAddon | null = null
+    if (!transparent) {
+      try {
+        webgl = new WebglAddon()
+        webgl.onContextLoss(() => {
+          webgl?.dispose()
+          webgl = null
+        })
+        term.loadAddon(webgl)
+      } catch {
+        /* headless/jsdom or WebGL disabled: fall back to DOM/canvas renderer */
+        webgl = null
+      }
+    }
     let shownAtMount = false
     try {
-      shownAtMount = fitIfShown(host, fit)
+      shownAtMount = fitIfShown(inner, fit)
     } catch {
       /* not visible yet */
     }
@@ -115,9 +226,33 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
       setResults(resultCount > 0 ? { index: resultIndex + 1, count: resultCount } : { index: 0, count: 0 })
     )
 
+    // Guard against Windows IME bulk commits emitting duplicate chunks on
+    // compositionend / keyCode 229 transitions.
+    let composing = false
+    let lastCompositionEndAt = 0
+    let lastImeChunk = ''
+    let lastImeChunkAt = 0
+    const textarea = term.textarea
+    const onCompositionStart = (): void => {
+      composing = true
+    }
+    const onCompositionEnd = (): void => {
+      composing = false
+      lastCompositionEndAt = Date.now()
+    }
+    textarea?.addEventListener('compositionstart', onCompositionStart)
+    textarea?.addEventListener('compositionend', onCompositionEnd)
+
     // Renderer keystrokes -> PTY. Typing into a tab is looking at it, so any
     // pending attention flag on it is stale.
     const dataDisp = term.onData((d) => {
+      const now = Date.now()
+      const controlOnly = d.length > 0 && [...d].every((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+      if (!composing && now - lastCompositionEndAt < 120 && d.length > 0 && !controlOnly) {
+        if (d === lastImeChunk && now - lastImeChunkAt < 50) return
+        lastImeChunk = d
+        lastImeChunkAt = now
+      }
       window.api.writeSession(id, d)
       useApp.getState().clearAttention(id)
     })
@@ -177,6 +312,7 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
       }
     }
     term.attachCustomKeyEventHandler((e) => {
+      if (e.isComposing || e.keyCode === 229) return true
       if (e.type !== 'keydown') return true
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'v') {
         // Returning false only tells xterm to keep its hands off this key — it
@@ -269,6 +405,7 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
     const pushSize = (): void => {
       const { cols, rows } = term
       if (cols < 1 || rows < 1) return
+      useApp.getState().setTerminalSize(cols, rows)
       const last = sentRef.current
       if (last.cols === cols && last.rows === rows) return
       sentRef.current = { cols, rows }
@@ -278,6 +415,7 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
     // Mounted hidden (opened in the background): leave the pty at its spawn
     // size; the observer below pushes the real one the first time it shows.
     if (shownAtMount) {
+      useApp.getState().setTerminalSize(term.cols, term.rows)
       sentRef.current = { cols: term.cols, rows: term.rows }
       window.api.resizeSession(id, term.cols, term.rows)
     }
@@ -289,7 +427,7 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
     void document.fonts?.ready.then(() => {
       if (!termRef.current) return
       try {
-        if (fitIfShown(host, fit)) pushSize()
+        if (fitIfShown(inner, fit)) pushSize()
       } catch {
         /* not visible yet */
       }
@@ -317,18 +455,20 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
       if (width === 0 || height === 0) return
       roTimer = window.setTimeout(() => {
         try {
-          if (fitIfShown(host, fit)) pushSize()
+          if (fitIfShown(inner, fit)) pushSize()
         } catch {
           /* ignore */
         }
       }, 80)
     })
-    ro.observe(host)
+    ro.observe(inner)
 
     return () => {
       resultsDisp.dispose()
       dataDisp.dispose()
       offData()
+      textarea?.removeEventListener('compositionstart', onCompositionStart)
+      textarea?.removeEventListener('compositionend', onCompositionEnd)
       host.removeEventListener('paste', onNativePaste, true)
       host.removeEventListener('contextmenu', onContextMenu)
       host.removeEventListener('dragover', onDragOver)
@@ -336,6 +476,7 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
       host.removeEventListener('drop', onDrop)
       window.clearTimeout(roTimer)
       ro.disconnect()
+      webgl?.dispose()
       term.dispose()
       termRef.current = null
       fitRef.current = null
@@ -343,23 +484,36 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
     }
   }, [id])
 
-  // Font size changes (Ctrl+= / Ctrl+- / 設定) apply live to every terminal.
+  // Font size & font family changes apply live to every terminal.
   useEffect(() => {
     const term = termRef.current
-    if (!term || term.options.fontSize === fontSize) return
+    if (!term) return
+    const nextFamily = buildFontFamily(fontFamilySetting)
+    if (term.options.fontSize === fontSize && term.options.fontFamily === nextFamily) return
     term.options.fontSize = fontSize
+    term.options.fontFamily = nextFamily
     try {
       // Hidden tabs refit when they are next shown (the observer sees the new box).
-      if (!fitIfShown(hostRef.current, fitRef.current)) return
+      if (!fitIfShown(innerRef.current, fitRef.current)) return
       const { cols, rows } = term
-      if (cols > 0 && rows > 0 && (sentRef.current.cols !== cols || sentRef.current.rows !== rows)) {
-        sentRef.current = { cols, rows }
-        window.api.resizeSession(id, cols, rows)
+      if (cols > 0 && rows > 0) {
+        useApp.getState().setTerminalSize(cols, rows)
+        if (sentRef.current.cols !== cols || sentRef.current.rows !== rows) {
+          sentRef.current = { cols, rows }
+          window.api.resizeSession(id, cols, rows)
+        }
       }
     } catch {
       /* hidden */
     }
-  }, [fontSize, id])
+  }, [fontSize, fontFamilySetting, id])
+
+  // Theme & background transparency changes apply live.
+  useEffect(() => {
+    const term = termRef.current
+    if (!term) return
+    term.options.theme = resolveTheme(themeSetting, hasBgImage)
+  }, [themeSetting, hasBgImage])
 
   // Refit + focus whenever this terminal becomes the active one.
   useEffect(() => {
@@ -367,14 +521,17 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
     const raf = requestAnimationFrame(() => {
       try {
         const t = termRef.current
-        if (t && fitIfShown(hostRef.current, fitRef.current)) {
+        if (t && fitIfShown(innerRef.current, fitRef.current)) {
           // Same dedupe as the observer: becoming active usually settles on the
           // size this terminal already had, and re-announcing it would make the
           // CLI repaint for nothing every time you switch tabs.
           const last = sentRef.current
-          if (t.cols > 0 && t.rows > 0 && (last.cols !== t.cols || last.rows !== t.rows)) {
-            sentRef.current = { cols: t.cols, rows: t.rows }
-            window.api.resizeSession(id, t.cols, t.rows)
+          if (t.cols > 0 && t.rows > 0) {
+            useApp.getState().setTerminalSize(t.cols, t.rows)
+            if (last.cols !== t.cols || last.rows !== t.rows) {
+              sentRef.current = { cols: t.cols, rows: t.rows }
+              window.api.resizeSession(id, t.cols, t.rows)
+            }
           }
           if (!searchOpen) t.focus()
         }
@@ -420,7 +577,13 @@ export function TerminalView({ id, active }: { id: string; active: boolean }): J
 
   return (
     <div className="relative h-full w-full">
-      <div ref={hostRef} className="term-host h-full w-full bg-bg-base" />
+      <div
+        ref={hostRef}
+        className="term-host h-full w-full"
+        style={{ background: hasBgImage ? 'transparent' : resolveTheme(themeSetting, false).background }}
+      >
+        <div ref={innerRef} className="h-full w-full overflow-hidden" />
+      </div>
       {searchOpen && (
         <div className="absolute right-3 top-2 z-10 flex items-center gap-1 rounded-md border border-line bg-bg-panel px-2 py-1 shadow-lg">
           <input

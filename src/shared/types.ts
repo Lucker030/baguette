@@ -42,10 +42,20 @@ export interface BridgeOpenTabRequest {
   name?: string
   cwd?: string
   accountId?: string
+  /**
+   * Sidebar group to file the tab under (null = 未分組). Absent = whatever
+   * group the user has selected, so an AI's tabs land where the user is.
+   */
+  groupId?: string | null
+  /** Model to start the CLI with (`--model`), already validated by main. */
+  model?: string
   readOnly: boolean
   /** Switch to the new tab (the point is usually to watch it). */
   focus: boolean
 }
+
+/** Model names a CLI's `--model` gets: what every provider's ids look like, nothing flag- or shell-shaped. */
+export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,119}$/
 
 export interface CreateSessionOptions {
   provider: Provider
@@ -77,6 +87,8 @@ export interface CreateSessionOptions {
    * readOnly is set.
    */
   autoApprove?: boolean
+  /** `--model <model>` for claude / codex / agy; validated against MODEL_NAME_RE. */
+  model?: string
   /**
    * Login flow only: scan early output for a Claude login URL and open it
    * directly via Electron's shell.openExternal instead of relying on the
@@ -104,10 +116,10 @@ export interface LoginUrlEvent {
  * (`gemini:antigravity`) — run with an empty USERPROFILE it is still signed
  * in — so a per-account folder would not change which account it uses.
  */
-export const ACCOUNT_PROVIDERS = ['claude', 'codex', 'copilot'] as const
+export const ACCOUNT_PROVIDERS = ['claude', 'codex', 'copilot', 'antigravity'] as const
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number]
 
-export const ACCOUNT_DIR_ENV: Record<AccountProvider, string> = {
+export const ACCOUNT_DIR_ENV: Partial<Record<AccountProvider, string>> = {
   claude: 'CLAUDE_CONFIG_DIR',
   codex: 'CODEX_HOME',
   copilot: 'COPILOT_HOME'
@@ -153,11 +165,22 @@ export interface AppSettings {
   notifyOnAttention: boolean
   /**
    * Run the local agent bridge (agent-bridge.ts): lets an AI open another CLI
-   * as a visible, read-only tab and talk to it while the user watches.
+   * as a visible (by default read-only) tab and talk to it while the user
+   * watches, and manage every tab, group and account.
    */
   agentBridge: boolean
   /** xterm font size in px, shared by every terminal. */
   terminalFontSize: number
+  /** Custom monospace font family for terminals (empty = built-in stack). */
+  terminalFontFamily?: string
+  /** Terminal color preset. */
+  terminalTheme?: TerminalTheme
+  /** Optional local image path rendered behind the terminal. */
+  backgroundImage?: string
+  /** Background image opacity (0.05..0.8). */
+  backgroundOpacity?: number
+  /** Background image blur in px (0..24). */
+  backgroundBlur?: number
   /** Check GitHub Releases shortly after launch and every few hours after that. */
   checkUpdatesOnLaunch: boolean
   /** Windows-vs-WSL choice per provider; missing = 'auto'. */
@@ -171,6 +194,59 @@ export interface AppSettings {
   lanEnabled: boolean
   /** How this PC is shown to the others; empty = the computer name. */
   lanDeviceName: string
+  /**
+   * The setup wizard has been finished or skipped. False only on a fresh
+   * install; a settings file written before this field existed counts as
+   * done, so existing users aren't interrupted by it.
+   */
+  setupCompleted: boolean
+  /** Sidebar width in px, SIDEBAR_WIDTH_MIN..MAX. */
+  sidebarWidth: number
+  /** Sidebar hidden (Ctrl+B / the top bar's toggle). */
+  sidebarCollapsed: boolean
+}
+
+export const SIDEBAR_WIDTH_MIN = 180
+export const SIDEBAR_WIDTH_MAX = 420
+export const SIDEBAR_WIDTH_DEFAULT = 240
+
+// ---- Setup wizard (main/setup.ts) ----------------------------------------------
+
+export type SetupToolId = 'node' | 'npm' | 'git' | 'winget' | 'claude' | 'codex' | 'copilot' | 'antigravity'
+
+export interface SetupToolStatus {
+  id: SetupToolId
+  label: string
+  /** Base tooling the CLIs are installed with, or an AI CLI itself. */
+  kind: 'base' | 'cli'
+  available: boolean
+  /** First line of `--version`, when it answered. */
+  version?: string
+  /** What runs: a path, or wsl.exe for a WSL install. */
+  command?: string
+  runtime?: Runtime
+  /** Official install command to type into a shell tab, when there is one. */
+  install?: string
+  /** What to do instead when there is no command (or as a caveat). */
+  installHint?: string
+}
+
+export interface SetupEnvReport {
+  tools: SetupToolStatus[]
+  checkedAt: number
+}
+
+export type SetupAuthState = 'ok' | 'needsLogin' | 'unknown'
+export type SetupAuthReport = Record<'claude' | 'codex' | 'copilot' | 'antigravity', SetupAuthState>
+
+/** CLIs the MCP server (mcp.ts) can be registered with by the wizard. */
+export const MCP_CLIS = ['claude', 'codex', 'antigravity'] as const
+export type McpCli = (typeof MCP_CLIS)[number]
+export type McpState = 'registered' | 'missing' | 'unavailable'
+export type SetupMcpReport = Record<McpCli, McpState>
+
+export function isMcpCli(v: unknown): v is McpCli {
+  return (MCP_CLIS as readonly unknown[]).includes(v)
 }
 
 /** Providers whose CLI has a switch to approve every permission request. */
@@ -195,8 +271,9 @@ export interface LanDevice {
   syncProgress?: LanSyncProgress
 }
 
-export type SyncCategory = 'knowledge' | 'skills' | 'hooks'
-export const SYNC_CATEGORIES: SyncCategory[] = ['knowledge', 'skills', 'hooks']
+/** 知識庫 and Hook 庫 were removed, so only Skills sync now. */
+export type SyncCategory = 'skills'
+export const SYNC_CATEGORIES: SyncCategory[] = ['skills']
 
 export interface LanSyncProgress {
   category: SyncCategory
@@ -268,6 +345,18 @@ export const TERMINAL_FONT_SIZE_MIN = 8
 export const TERMINAL_FONT_SIZE_MAX = 32
 export const TERMINAL_FONT_SIZE_DEFAULT = 13
 
+export const TERMINAL_THEMES = ['github-dark', 'tokyo-night', 'nord', 'pure-black'] as const
+export type TerminalTheme = (typeof TERMINAL_THEMES)[number]
+export function isTerminalTheme(v: unknown): v is TerminalTheme {
+  return (TERMINAL_THEMES as readonly unknown[]).includes(v)
+}
+export const BACKGROUND_OPACITY_MIN = 0.05
+export const BACKGROUND_OPACITY_MAX = 0.8
+export const BACKGROUND_OPACITY_DEFAULT = 0.25
+export const BACKGROUND_BLUR_MIN = 0
+export const BACKGROUND_BLUR_MAX = 24
+export const BACKGROUND_BLUR_DEFAULT = 0
+
 /**
  * Why a session is flagged as needing the user.
  * - `idle`: it produced output continuously for a while and then went quiet —
@@ -295,6 +384,8 @@ export interface AppPaths {
   logFile: string
   /** package.json version of the running build. */
   version: string
+  /** Windows OS build number (e.g. 19045 / 22631), for xterm ConPTY heuristics. */
+  windowsBuild?: number
 }
 
 /**
@@ -349,6 +440,10 @@ export interface SessionInfo {
    * writable tab that no bridge caller controls.
    */
   readOnly?: boolean
+  /** The model the CLI was started with, when one was asked for. */
+  model?: string
+  /** The account the tab runs under (an Account.id); absent = the CLI's default. */
+  accountId?: string
 }
 
 /** Tabs the app restarted because another tab's login refreshed their account. */
@@ -371,6 +466,8 @@ export interface PersistedTab {
   accountId?: string
   /** Claude only: exact conversation id to `--resume`; absent → `--continue`. */
   claudeSessionId?: string
+  /** Model the tab was started with or switched to, so restore keeps it. */
+  model?: string
 }
 
 /** Snapshot of all open tabs, persisted across app restarts. */
@@ -378,6 +475,33 @@ export interface SessionSnapshot {
   tabs: PersistedTab[]
   /** Index into `tabs` of the tab that was active. */
   activeIndex: number
+}
+
+export interface SessionExportResult {
+  canceled: boolean
+  filePath?: string
+  tabCount?: number
+  groupCount?: number
+  transcriptCount?: number
+  skippedTranscripts?: number
+}
+
+export interface SessionImportOptions {
+  /** When true (default), missing working directories fall back to settings.defaultCwd. */
+  remapMissingCwd?: boolean
+  /** 'merge' keeps existing snapshot tabs and appends imported ones; 'replace' replaces them. */
+  mode?: 'merge' | 'replace'
+}
+
+export interface SessionImportResult {
+  canceled: boolean
+  filePath?: string
+  importedTabs?: number
+  importedGroups?: number
+  importedTranscripts?: number
+  remappedCwds?: number
+  /** Newly imported tabs (with remapped cwd/groupId), ready to open immediately. */
+  tabs?: PersistedTab[]
 }
 
 export interface ProviderMeta {
@@ -404,89 +528,90 @@ export interface SkillInfo {
   description: string
   /** Absolute path to the skill directory. */
   path: string
-  /** Which root it came from: user (~/.claude) or a project dir. */
+  /** Which root it came from: the shared library (~/.agents/skills), ~/.claude, or a project dir. */
   source: string
   hasSkillMd: boolean
 }
 
-/**
- * One entry in the knowledge base.
- *
- * Stored flat in userData/knowledge.json so a Claude Code session can append
- * to it directly (see the `knowledge-capture` skill): obvious to hand-write,
- * and main/knowledge.ts normalizes anything missing on read.
- *
- * Two kinds share one file and one panel, switched by a tab in the UI:
- * `'note'` is a freeform lesson/SOP/writeup; `'db'` documents one SQLite
- * database this machine maintains alongside knowledge.json (schema, purpose)
- * so a structured data registry doesn't get buried in prose notes.
- */
-export interface KnowledgeEntry {
-  id: string
-  kind: 'note' | 'db'
-  title: string
-  /** Free-form body — notes/SOP text for 'note', schema/table description for 'db'. */
+/** A skill opened in the editor: SKILL.md text plus what may be done to it. */
+export interface SkillDetail extends SkillInfo {
   content: string
-  /** 'db' only: the SQLite filename this entry documents, e.g. "ort_test.db". */
-  dbFile?: string
-  /** 'db' only: where it lives, if not alongside knowledge.json. */
-  dbPath?: string
-  tags: string[]
-  /** Where it came from, so app-typed and captured entries are distinguishable. */
-  source: 'app' | 'claude'
-  createdAt: number
-  updatedAt: number
+  editable: boolean
+  /** Only skills in ~/.agents/skills or ~/.claude/skills, never a project's. */
+  deletable: boolean
 }
 
-/** Claude Code hook events. matcher only applies to the two tool events. */
-export type HookEvent =
-  | 'PreToolUse'
-  | 'PostToolUse'
-  | 'UserPromptSubmit'
-  | 'Notification'
-  | 'Stop'
-  | 'SubagentStop'
-  | 'SessionStart'
-  | 'SessionEnd'
-
-/** Every real Claude Code hook event, for validating renderer input. */
-export const HOOK_EVENTS: HookEvent[] = [
-  'PreToolUse',
-  'PostToolUse',
-  'UserPromptSubmit',
-  'Notification',
-  'Stop',
-  'SubagentStop',
-  'SessionStart',
-  'SessionEnd'
-]
-
-/** Events where a tool `matcher` is meaningful. */
-export const HOOK_MATCHER_EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse']
-
-/** Time-of-day + weekday recurrence for a 'Schedule' hook. */
-export interface HookSchedule {
-  /** 24h "HH:MM" local time. */
-  time: string
-  /** Weekdays this fires on, 0=Sun..6=Sat. Empty or all 7 = every day. */
-  days: number[]
+/** What distributing ~/.agents/skills to every AI's folder did. */
+export interface SkillDistributeResult {
+  distributed: string[]
+  /** Previously distributed skills taken out of the AI folders. */
+  removed: string[]
+  targets: number
 }
 
-/**
- * A managed hook. `event` is either a real Claude Code hook event (enabled
- * ones are synced into ~/.claude/settings.json), or the pseudo-event
- * 'Schedule' — a time-based trigger with no Claude Code equivalent, backed
- * instead by a Windows Scheduled Task (see main/hooks.ts).
- */
-export interface HookDef {
+// ---- AI Scheduled Jobs (main/scheduler.ts) ------------------------------------
+
+export type ScheduleKind = 'once' | 'interval' | 'daily' | 'cron'
+
+export interface ScheduledJob {
   id: string
   name: string
-  event: HookEvent | 'Schedule'
-  /** Tool matcher for PreToolUse/PostToolUse (e.g. "Bash", "Edit|Write", "*"). */
-  matcher: string
-  /** Shell command to run when the hook fires. */
-  command: string
   enabled: boolean
-  /** Only meaningful when event === 'Schedule'. */
-  schedule?: HookSchedule
+  kind: ScheduleKind
+  /** ISO timestamp for 'once' (optional if created with delayMinutes). */
+  runAt?: string
+  /** Interval in minutes (1..10080) for 'interval'. */
+  everyMinutes?: number
+  /** Local 24h time 'HH:MM' for 'daily'. */
+  dailyTime?: string
+  /** Standard 5-field cron ('min hour dom month dow') for 'cron'. */
+  cronExpr?: string
+  provider: Provider
+  prompt: string
+  cwd?: string
+  groupId?: string | null
+  accountId?: string
+  model?: string
+  readOnly?: boolean
+  /** Optional existing tab id to reuse if alive when firing. */
+  targetTabId?: string
+  /** Who created the job: 'local' (or absent) for this PC, else the paired LAN device id. */
+  createdBy?: string
+  createdAt: number
+  nextRunAt: number | null
+  lastRunAt?: number
+  lastStatus?: 'running' | 'ok' | 'error'
+  lastError?: string
+  runCount: number
+}
+
+export interface CreateScheduleInput {
+  name: string
+  enabled?: boolean
+  kind: ScheduleKind
+  runAt?: string
+  delayMinutes?: number
+  everyMinutes?: number
+  dailyTime?: string
+  cronExpr?: string
+  provider: Provider
+  prompt: string
+  cwd?: string
+  groupId?: string | null
+  accountId?: string
+  model?: string
+  readOnly?: boolean
+  targetTabId?: string
+}
+
+// ---- Antigravity Official Remote Control Relay (main/agy-remote.ts) -----------
+
+export interface AgyRemoteStatus {
+  agyAvailable: boolean
+  running: boolean
+  instanceName?: string
+  rawOutput: string
+  mcpRegistered: boolean
+  bridgeEnabled: boolean
+  dashboardUrl: string
 }

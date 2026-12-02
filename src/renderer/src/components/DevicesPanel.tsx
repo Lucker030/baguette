@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { LanDevice, LanRemoteTab, LanState, McpInfo, SyncCategory } from '@shared/types'
+import type { AgyRemoteStatus, LanDevice, LanRemoteTab, LanState, McpInfo, SyncCategory } from '@shared/types'
 import { SYNC_CATEGORIES } from '@shared/types'
 import { useApp } from '../store/sessions'
 import { PROVIDER_UI } from '../providerUi'
@@ -176,7 +176,7 @@ function RemoteTabs({ device }: { device: LanDevice }): JSX.Element {
   )
 }
 
-const SYNC_LABELS: Record<SyncCategory, string> = { knowledge: '知識庫', skills: 'Skills', hooks: 'Hook' }
+const SYNC_LABELS: Record<SyncCategory, string> = { skills: 'Skills' }
 
 function SyncRow({ device }: { device: LanDevice }): JSX.Element {
   const [error, setError] = useState('')
@@ -203,7 +203,7 @@ function SyncRow({ device }: { device: LanDevice }): JSX.Element {
         {SYNC_CATEGORIES.map((c) => {
           const s = device.sync?.[c]
           return (
-            <label key={c} className="flex cursor-pointer items-center gap-1" title="兩台都勾的項目，按「開始同步」才會同步；從別台來的 hook 預設停用">
+            <label key={c} className="flex cursor-pointer items-center gap-1" title="兩台都勾的項目，按「開始同步」才會同步">
               <input
                 type="checkbox"
                 checked={s?.mine === true}
@@ -462,6 +462,134 @@ function McpSection(): JSX.Element {
  * AI on one can open and talk to agent tabs on another through MCP; this
  * screen shows the pairings and, read-only, what those tabs are doing.
  */
+function AgyRemoteSection(): JSX.Element {
+  const { pushToast } = useApp()
+  const [status, setStatus] = useState<AgyRemoteStatus | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [instanceInput, setInstanceInput] = useState('')
+  const [err, setErr] = useState('')
+
+  const refresh = async (): Promise<void> => {
+    if (!window.api.getAgyRemoteStatus) return
+    setLoading(true)
+    setErr('')
+    try {
+      const s = await window.api.getAgyRemoteStatus()
+      setStatus(s)
+      if (s.instanceName && !instanceInput) setInstanceInput(s.instanceName)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void refresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const handleStart = async (): Promise<void> => {
+    if (!window.api.startAgyRemote) return
+    setBusy(true)
+    setErr('')
+    try {
+      const next = await window.api.startAgyRemote({ name: instanceInput.trim() || undefined })
+      setStatus(next)
+      pushToast('已啟用 Antigravity 官方遠端轉接')
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleStop = async (): Promise<void> => {
+    if (!window.api.stopAgyRemote) return
+    setBusy(true)
+    setErr('')
+    try {
+      const next = await window.api.stopAgyRemote()
+      setStatus(next)
+      pushToast('已停止 Antigravity 遠端轉接')
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const pill = (ok: boolean, label: string): JSX.Element => (
+    <span
+      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] ${
+        ok ? 'bg-green-500/15 text-green-400' : 'bg-bg-elev text-txt-dim'
+      }`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-green-400' : 'bg-txt-dim/50'}`} />
+      {label}
+    </span>
+  )
+
+  return (
+    <Section
+      title="Antigravity 官方遠端轉接"
+      hint="透過 Google Antigravity 官方中繼，從外部網路連線控制這台電腦的 baguette（免開防火牆埠）。"
+    >
+      <div className="space-y-3 rounded-lg border border-line bg-bg-panel p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {pill(status?.agyAvailable ?? false, 'agy CLI')}
+          {pill(status?.mcpRegistered ?? false, 'baguette MCP')}
+          {pill(status?.bridgeEnabled ?? false, 'Agent Bridge')}
+          <span className="ml-auto flex items-center gap-1.5 text-xs">
+            <Dot on={status?.running ?? false} />
+            <span className={status?.running ? 'text-green-400' : 'text-txt-dim'}>
+              {status?.running ? `運作中${status.instanceName ? ` · ${status.instanceName}` : ''}` : '未啟動'}
+            </span>
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={instanceInput}
+            onChange={(e) => setInstanceInput(e.target.value)}
+            placeholder="節點名稱（選填，例如 home-pc）"
+            disabled={busy || status?.running}
+            maxLength={48}
+            className={`${INPUT} w-56`}
+          />
+          {status?.running ? (
+            <button onClick={() => void handleStop()} disabled={busy} className={BTN}>
+              {busy ? '停止中…' : '停止遠端轉接'}
+            </button>
+          ) : (
+            <button
+              onClick={() => void handleStart()}
+              disabled={busy || !status?.agyAvailable}
+              className={BTN_PRIMARY}
+            >
+              {busy ? '啟動中…' : '一鍵啟用遠端轉接'}
+            </button>
+          )}
+          <button onClick={() => void refresh()} disabled={loading || busy} className={BTN}>
+            {loading ? '檢查中…' : '重新整理'}
+          </button>
+          <button
+            onClick={() => void window.api.openAgyRemoteDashboard?.()}
+            className="ml-auto text-xs text-txt-dim hover:text-txt-base hover:underline"
+          >
+            開啟 antigravity.google.com ↗
+          </button>
+        </div>
+
+        {err && (
+          <div className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">{err}</div>
+        )}
+      </div>
+    </Section>
+  )
+}
+
 export function DevicesPanel(): JSX.Element {
   const { settings, setLanEnabled } = useApp()
   const [lan, setLan] = useState<LanState | null>(null)
@@ -494,6 +622,8 @@ export function DevicesPanel(): JSX.Element {
 
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         <div className="max-w-2xl space-y-7">
+          <AgyRemoteSection />
+
           {!enabled && (
             <div
               className="text-xs text-txt-dim"

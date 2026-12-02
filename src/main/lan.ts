@@ -3,6 +3,8 @@ import { connect, createServer, type Server, type Socket } from 'node:net'
 import { createSocket, type Socket as UdpSocket } from 'node:dgram'
 import os from 'node:os'
 import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, resolve as resolvePath } from 'node:path'
 import type { LanDevice, LanStatus, SyncCategory } from '../shared/types'
 import { SYNC_CATEGORIES } from '../shared/types'
 import type { BridgeCall, BridgeKind, Caller } from './agent-bridge'
@@ -124,7 +126,55 @@ interface Seen {
 
 type Json = Record<string, unknown>
 
-const BRIDGE_KINDS: BridgeKind[] = ['list', 'open', 'input', 'screen', 'wait', 'close']
+/**
+ * Every bridge call a paired PC may send; AgentBridge.exec decides what this
+ * peer is actually allowed to do with each (reads for all, writes gated).
+ * Typed as Record so adding a BridgeKind without listing it here fails to build.
+ */
+const BRIDGE_KIND_SET: Record<BridgeKind, true> = {
+  list: true,
+  open: true,
+  input: true,
+  screen: true,
+  wait: true,
+  close: true,
+  rename: true,
+  move: true,
+  'set-model': true,
+  'set-account': true,
+  'list-groups': true,
+  'create-group': true,
+  'rename-group': true,
+  'delete-group': true,
+  'list-accounts': true,
+  'set-current-account': true,
+  'wait-any': true,
+  restart: true,
+  log: true,
+  'set-readonly': true,
+  'sync-skills': true,
+  'list-schedules': true,
+  'create-schedule': true,
+  'delete-schedule': true,
+  'toggle-schedule': true,
+  'run-schedule': true
+}
+const BRIDGE_KINDS = Object.keys(BRIDGE_KIND_SET) as BridgeKind[]
+
+/**
+ * Largest file pushFile / pullFile move in one go. Sent base64 inside one
+ * sealed frame, so it has to stay well under MAX_FRAME (32 MB): 16 MB is
+ * ~21.4 MB of base64.
+ */
+export const MAX_LAN_FILE_BYTES = 16 * 1024 * 1024
+
+/** A path a peer sent: absolute after resolving, nothing that could smuggle a NUL. */
+function lanFilePath(v: unknown): string {
+  if (typeof v !== 'string' || !v.trim() || v.length > 1000 || v.includes('\0')) {
+    throw new LanError(400, 'path must be a non-empty string of at most 1000 characters')
+  }
+  return resolvePath(v)
+}
 
 /** "192.168.0.124" or "192.168.0.124:47610". */
 export function parseAddress(text: string): { address: string; port: number } | null {
@@ -617,6 +667,25 @@ export class LanNode extends EventEmitter {
     return this.request(deviceId, 'shell', params)
   }
 
+  /**
+   * Write a file on a paired device (it must have allowShell on for this PC:
+   * a file anywhere on disk is as powerful as running PowerShell there).
+   */
+  async pushFile(deviceId: string, remotePath: string, data: Buffer): Promise<{ size: number; remotePath: string }> {
+    if (data.length > MAX_LAN_FILE_BYTES) throw new LanError(413, 'file exceeds 16MB limit')
+    const r = (await this.request(deviceId, 'file.push', { path: remotePath, data: data.toString('base64') })) as Json
+    return { size: Number(r?.size) || 0, remotePath: str(r?.remotePath, 1000) || remotePath }
+  }
+
+  /** Read a file from a paired device (allowShell, as pushFile). */
+  async pullFile(deviceId: string, remotePath: string): Promise<{ data: Buffer; size: number }> {
+    const r = (await this.request(deviceId, 'file.pull', { path: remotePath })) as Json
+    if (typeof r?.data !== 'string') throw new LanError(502, '對方的回應不正確')
+    const data = Buffer.from(r.data, 'base64')
+    if (data.length > MAX_LAN_FILE_BYTES) throw new LanError(413, 'file exceeds 16MB limit')
+    return { data, size: data.length }
+  }
+
   /** Any call to a paired device (bridge, sync.*), by id or name. */
   async request(deviceId: string, method: string, params: unknown): Promise<unknown> {
     if (!this.running) throw new LanError(409, '內網連線沒有開啟（內網裝置 → 啟用）')
@@ -867,7 +936,10 @@ export class LanNode extends EventEmitter {
         kind,
         id: typeof p.id === 'string' ? p.id.slice(0, 64) : undefined,
         body: p.body && typeof p.body === 'object' && !Array.isArray(p.body) ? (p.body as Json) : {},
-        lines: typeof p.lines === 'number' ? p.lines : undefined
+        lines: typeof p.lines === 'number' ? p.lines : undefined,
+        ...(typeof p.since === 'number' && Number.isFinite(p.since) ? { since: p.since } : {}),
+        ...(typeof p.maxChars === 'number' && Number.isFinite(p.maxChars) ? { maxChars: p.maxChars } : {}),
+        ...(p.checkAuth === true ? { checkAuth: true } : {})
       }
       return this.deps.exec(call, { owner: peerId, allowWrite: peer.allowWrite, label: peer.name })
     }
@@ -886,6 +958,41 @@ export class LanNode extends EventEmitter {
         timeoutMs: Math.min(SHELL_TIMEOUT_MAX_MS, Math.max(1000, Math.round(t)))
       }
       return this.deps.shell(req, { id: peer.id, name: peer.name })
+    }
+    if (method === 'file.push' || method === 'file.pull') {
+      if (!peer.allowShell) {
+        throw new LanError(403, `${this.deps.deviceName()} 沒有允許你存取本機檔案（需在 內網裝置 開啟 PowerShell 權限）`)
+      }
+      const p = (params && typeof params === 'object' ? params : {}) as Json
+      const path = lanFilePath(p.path)
+      if (method === 'file.push') {
+        if (typeof p.data !== 'string') throw new LanError(400, 'data must be base64 text')
+        const buf = Buffer.from(p.data, 'base64')
+        if (buf.length > MAX_LAN_FILE_BYTES) throw new LanError(413, 'file exceeds 16MB limit')
+        this.deps.log.info(`file push from ${peer.name} (${peer.id}): ${path} (${buf.length} bytes)`)
+        mkdirSync(dirname(path), { recursive: true })
+        // Temp file + rename: a reader never sees half a file, and a failed
+        // write never leaves the old one truncated.
+        const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+        try {
+          writeFileSync(tmp, buf)
+          renameSync(tmp, path)
+        } catch (e) {
+          try {
+            unlinkSync(tmp)
+          } catch {
+            /* never created */
+          }
+          throw new LanError(500, `寫入失敗：${(e as Error).message}`)
+        }
+        return { size: buf.length, remotePath: path }
+      }
+      if (!existsSync(path) || !statSync(path).isFile()) throw new LanError(404, `找不到檔案：${path}`)
+      const size = statSync(path).size
+      if (size > MAX_LAN_FILE_BYTES) throw new LanError(413, 'file exceeds 16MB limit')
+      this.deps.log.info(`file pull from ${peer.name} (${peer.id}): ${path} (${size} bytes)`)
+      const data = readFileSync(path)
+      return { data: data.toString('base64'), size: data.length }
     }
     if (method.startsWith('sync.') && this.deps.syncServe) return this.deps.syncServe(peerId, method, params)
     throw new LanError(404, `unknown method ${method}`)
