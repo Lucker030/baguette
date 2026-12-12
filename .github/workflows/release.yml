@@ -55,3 +55,48 @@ jobs:
           files: |
             release/baguette-Setup-*.exe
             release/latest.yml
+
+  # baguette-link (Go, /link), attached to the SAME release as the installer.
+  # A separate link tag would become /releases/latest and the app's updater
+  # (updater.ts) would find no installer there. `baguette-link update` reads
+  # the same latest release and checks SHA256SUMS.
+  link:
+    # After the installer job: two jobs creating the same Release at once can
+    # race into duplicates.
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache-dependency-path: link/go.sum
+
+      - name: Test
+        working-directory: link
+        run: go vet ./... && go test ./...
+
+      - name: Cross-compile
+        working-directory: link
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          for t in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
+            os="${t%/*}"; arch="${t#*/}"
+            out="dist/baguette-link-${os}-${arch}"
+            [ "$os" = windows ] && out="$out.exe"
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$out" .
+          done
+          cd dist && sha256sum baguette-link-* > SHA256SUMS && cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: false
+          files: |
+            link/dist/baguette-link-*
+            link/dist/SHA256SUMS

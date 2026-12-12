@@ -100,6 +100,28 @@ noise.
   AES-256-GCM frames with counter nonces. TCP 47610 (falls back to a random
   port, announced over discovery), UDP broadcast 47611. Off by default
   (`lanEnabled`). Secrets in `userData/lan.json` via safeStorage (DPAPI).
+  Since 1.0.7 it binds the ONE interface in `settings.lanInterface`
+  (net-iface.ts; '' = auto, preferring 192.168 > 10 > 172.16) instead of
+  0.0.0.0, which exposed it on Tailscale / Hyper-V / the NAS cable too.
+- baguette-link (`link-*.ts`, `/link` in Go, spec `docs/link-protocol.md` —
+  keep all three in step): Claude Code on another LAN machine (often a
+  headless Linux VM) runs `baguette-link mcp`, a stdio proxy to
+  `POST https://<lan ip>:47620/mcp`. A trust level of its own, kept apart
+  from LAN control on purpose: separate store (`link.json`), never a
+  `Caller` on exec(); devices get tabs per ACCOUNT (`claude:personal`),
+  default none, and only the four async tools. The competition account
+  (id `account` = 科研, plus an email-hash list) is excluded in
+  `link-policy.ts` — code, not a setting; the user required that. mTLS 1.3
+  with pinned self-signed certs (`link-cert.ts` builds the DER by hand —
+  Node can't create certificates), token hash only, CPace (shared with
+  lan-crypto) bound to both fingerprints; `link/cpace_test.go` pins the Go
+  port to bytes produced by the TS side. Tasks never type into a dialog
+  (`waitingOnChoice`): Enter would ANSWER it — on a permission prompt that
+  is "Yes" — verified live when a remote prompt dismissed a trust dialog.
+  `src/main/link-e2e.test.ts` runs the real Go binary against the real
+  server when `BAGUETTE_LINK_BIN` is set (CI builds it). Release assets
+  ride on the same `v*` release as the installer; a separate tag would
+  hijack `/releases/latest` from updater.ts.
 - Remote PowerShell (`remote-shell.ts`, `shell` LAN method, bridge route
   `POST /v1/devices/<id>/shell`, MCP `baguette_shell`): a paired PC runs a
   command here directly, no AI tab. Gated by its own per-peer `allowShell`

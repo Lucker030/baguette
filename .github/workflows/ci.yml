@@ -38,7 +38,25 @@ jobs:
 
       - run: npm run typecheck
 
+      # baguette-link (Go, /link): its own tests, then a binary for the
+      # interop test in npm test (src/main/link-e2e.test.ts), which pairs the
+      # real Go client with the real TS server.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache-dependency-path: link/go.sum
+
+      - name: baguette-link vet + test + build
+        working-directory: link
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test ./...
+          go build -o "$env:RUNNER_TEMP/baguette-link.exe" .
+
       - run: npm test
+        env:
+          BAGUETTE_LINK_BIN: ${{ runner.temp }}/baguette-link.exe
 
       - run: npm run build
 

@@ -27,11 +27,25 @@
 - **AI 排程工作** — 支援一次性、定時、每日與 5 欄 Cron 排程，到點自動開分頁或重用分頁送出提示詞／指令，並可透過 MCP 管理。
 - **AI 管理分頁與本機／遠端 PowerShell** — AI 可透過 MCP 讀寫所有分頁、非同步派發（`wait: false` + `wait_any` + 增量 `log`）、改名、移群組、切換模型／帳號／唯讀模式、執行本機或遠端 PowerShell，以及跨機加密傳檔。
 - **內網裝置與 Antigravity 官方遠端轉接** — 內網 6 位數配對碼加密連線互控與 Skills 三方合併同步；另支援一鍵啟用 Antigravity 官方 `remote-control` 中繼從外部網路控制。
+- **節點連線（baguette-link）** — 內網其他機器（含 headless Linux VM）的 Claude Code 透過 MCP 把工作交給這裡的分頁：`list_tabs` → `send` → `get_result`，非同步不會 timeout。雙向 TLS + 指紋固定、配對碼 + GUI 核准、每台裝置獨立 token 可個別撤銷；權限以帳號為單位、預設全關，競賽帳號寫死不開放。只在選定的內網介面上開放。協定見 [`docs/link-protocol.md`](docs/link-protocol.md)。
 - **Session 同步與自動更新** — 支援匯出／匯入分頁與 Claude 對話紀錄，並從 GitHub Releases 自動檢查與一鍵更新。
 
 ## 安裝
 
 到 [Releases](../../releases) 下載 `baguette-Setup-<版本>.exe` 執行即可。
+
+### 節點（baguette-link）
+
+同一個 Release 裡有 `baguette-link-<os>-<arch>`（Linux amd64/arm64、Windows amd64、macOS arm64）和 `SHA256SUMS`。單一執行檔，不需要 Node：
+
+```sh
+curl -LO https://github.com/Lucker030/baguette/releases/latest/download/baguette-link-linux-amd64
+sha256sum -c --ignore-missing <(curl -sL https://github.com/Lucker030/baguette/releases/latest/download/SHA256SUMS)
+install -m 755 baguette-link-linux-amd64 ~/.local/bin/baguette-link
+baguette-link pair      # baguette → 內網裝置 會跳出配對碼，輸入後按「核准」
+```
+
+配對完會自動 `claude mcp add --scope user baguette -- baguette-link mcp`。接著在 baguette 勾選這台可用的帳號；要免確認可在節點的 `settings.json` 加 `"mcp__baguette__*"`。其他指令：`status`、`unpair`、`update`。
 
 ## 開發
 
