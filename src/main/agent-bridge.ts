@@ -1098,6 +1098,48 @@ export class AgentBridge {
     return { ok: true, size, localPath, remotePath }
   }
 
+  // ---- baguette-link (link-server.ts) ----
+  // Link devices never get a Caller of their own on exec(): what they may see
+  // is decided by link-policy.ts per account, which is stricter than the
+  // PC-to-PC rules above. These give that layer the raw facts and the one
+  // action it needs.
+
+  /** Every live tab with the facts link-policy needs. */
+  linkTabs(): { id: string; name: string; provider: Provider; accountId?: string; exited: boolean; lastOutput: number }[] {
+    this.syncFromPty()
+    const infos = new Map(this.deps.pty.list().map((s, i) => [s.id, { s, i }]))
+    return [...this.tabs.values()]
+      .sort((a, b) => (infos.get(a.id)?.i ?? 1e9) - (infos.get(b.id)?.i ?? 1e9))
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        provider: t.provider,
+        accountId: infos.get(t.id)?.s.accountId ?? undefined,
+        exited: t.exited || !infos.has(t.id),
+        lastOutput: t.lastOutput
+      }))
+  }
+
+  /**
+   * Type a prompt into a tab and wait for its answer: `input` with longer
+   * windows. A link task may think for minutes and nobody watches the
+   * spinner, so 8 s of silence ends it rather than 4.
+   */
+  async runPrompt(id: string, text: string): Promise<{ result: string; settled: boolean }> {
+    const r = (await this.exec(
+      { kind: 'input', id, body: { text, quietMs: 8000, startMs: 120_000, timeoutMs: 3_600_000 } },
+      { owner: 'link', allowWrite: true, label: 'link' }
+    )) as { reply?: string; settled?: boolean }
+    return { result: r.reply ?? '', settled: r.settled === true }
+  }
+
+  async tailLines(id: string, n: number): Promise<string[]> {
+    this.syncFromPty()
+    const t = this.tabs.get(id)
+    if (!t) throw new HttpError(404, `no tab ${id}`)
+    return this.screen(t, n)
+  }
+
   private isLocal(caller: Caller): boolean {
     return caller.owner === LOCAL_CALLER.owner
   }

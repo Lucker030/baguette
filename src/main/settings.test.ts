@@ -199,3 +199,25 @@ describe('autoApprove', () => {
     expect(getSettings().autoApprove).toEqual({ antigravity: false })
   })
 })
+
+describe('lanInterface / linkEnabled', () => {
+  it('default to automatic and off', async () => {
+    const { getSettings } = await import('./settings')
+    expect(getSettings().lanInterface).toBe('')
+    expect(getSettings().linkEnabled).toBe(false)
+  })
+
+  it('accept only a real IPv4 address, never 0.0.0.0', async () => {
+    const { getSettings, updateSettings } = await import('./settings')
+    updateSettings({ lanInterface: '192.168.0.121' })
+    expect(getSettings().lanInterface).toBe('192.168.0.121')
+    for (const bad of ['0.0.0.0', '999.1.1.1', 'eth0', '1.2.3', '::1']) {
+      updateSettings({ lanInterface: bad })
+      expect(getSettings().lanInterface).toBe('')
+    }
+    updateSettings({ linkEnabled: 'yes' as unknown as boolean })
+    expect(getSettings().linkEnabled).toBe(false)
+    updateSettings({ linkEnabled: true })
+    expect(getSettings().linkEnabled).toBe(true)
+  })
+})

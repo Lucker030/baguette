@@ -22,6 +22,8 @@ import { appIconPath, createTray } from './tray'
 import { checkForUpdate, installUpdate, RELEASES_PAGE } from './updater'
 import { LanNode } from './lan'
 import { lanStore } from './lan-store'
+import { LinkHost } from './link-host'
+import { pickLanAddress } from './net-iface'
 import { runPowerShell } from './remote-shell'
 import { LanSync, type Hashes } from './lan-sync'
 import { distributeSkills, skillsAdapter } from './lan-sync-adapters'
@@ -470,6 +472,8 @@ function syncLan(): void {
         return agentBridge.exec(call, caller)
       },
       log: { info: (m) => log.info(m), warn: (m) => log.warn(m) },
+      // Only the chosen LAN interface, never 0.0.0.0 (net-iface.ts).
+      bindTo: () => pickLanAddress(getSettings().lanInterface || undefined),
       syncServe: (peer, method, params) => {
         if (!lanSync) throw new Error('sync unavailable')
         return lanSync.serve(peer, method, params)
@@ -490,6 +494,55 @@ function syncLan(): void {
   } else {
     lanNode.stop()
   }
+}
+
+// ---- baguette-link (link-*.ts, docs/link-protocol.md) ---------------------------
+let linkHost: LinkHost | null = null
+
+function ensureLinkHost(): LinkHost {
+  if (!linkHost) {
+    linkHost = new LinkHost({
+      userData: app.getPath('userData'),
+      version: app.getVersion(),
+      settings: getSettings,
+      bridge: () => agentBridge,
+      sealer: {
+        seal: (v) =>
+          safeStorage.isEncryptionAvailable()
+            ? { enc: 'os', data: safeStorage.encryptString(v).toString('base64') }
+            : { enc: 'plain', data: v },
+        open: (v) => {
+          const o = (v && typeof v === 'object' ? v : {}) as { enc?: unknown; data?: unknown }
+          if (typeof o.data !== 'string') return null
+          if (o.enc === 'plain') return o.data
+          try {
+            return safeStorage.decryptString(Buffer.from(o.data, 'base64'))
+          } catch {
+            return null
+          }
+        }
+      },
+      log: { info: (m) => log.info(m), warn: (m) => log.warn(m), error: (m) => log.error(m) },
+      changed: (state) => sendToRenderer(mainWindow, 'link:changed', state),
+      pairRequest: (r) => {
+        // The code is on screen in 內網裝置; the notification only gets the user there.
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(true)
+        sendToRenderer(mainWindow, 'link:pairRequest', r)
+        if (!Notification.isSupported()) return
+        const n = new Notification({
+          title: `${r.deviceName} 請求配對`,
+          body: `配對碼 ${r.code}（2 分鐘內有效）。在 baguette → 內網裝置 核准。`,
+          icon: nativeImage.createFromPath(appIconPath())
+        })
+        n.on('click', () => {
+          showMainWindow()
+          sendToRenderer(mainWindow, 'link:pairRequest', r)
+        })
+        n.show()
+      }
+    })
+  }
+  return linkHost
 }
 
 /** The MCP server script (mcp.ts), outside the asar so a plain node process can read it. */
@@ -746,6 +799,12 @@ function registerIpc(): void {
     setRuntimePrefs(next.runtimePrefs)
     if (typeof patch?.agentBridge === 'boolean') syncAgentBridge()
     if (typeof patch?.lanEnabled === 'boolean') syncLan()
+    if (typeof patch?.lanInterface === 'string') {
+      // Rebind both LAN servers to the new interface.
+      lanNode?.stop()
+      syncLan()
+    }
+    if (typeof patch?.linkEnabled === 'boolean' || typeof patch?.lanInterface === 'string') void ensureLinkHost().sync()
     if (typeof patch?.lanDeviceName === 'string') sendLanState()
     return next
   })
@@ -863,6 +922,14 @@ function registerIpc(): void {
     if (!c) throw new Error('不允許的操作')
     return lan().call(String(deviceId ?? ''), c)
   })
+  // baguette-link (link-host.ts). Ids come from the renderer: only strings
+  // reach the host, which looks them up itself.
+  ipcMain.handle('link:state', () => ensureLinkHost().state())
+  ipcMain.handle('link:approve', (_e, id: unknown) => ensureLinkHost().approve(String(id ?? '')))
+  ipcMain.handle('link:deny', (_e, id: unknown) => ensureLinkHost().deny(String(id ?? '')))
+  ipcMain.handle('link:revoke', (_e, id: unknown) => ensureLinkHost().revoke(String(id ?? '')))
+  ipcMain.handle('link:setAllowed', (_e, id: unknown, keys: unknown) => ensureLinkHost().setAllowed(String(id ?? ''), keys))
+
   // For the MCP section: how an AI CLI launches mcp.ts with this very exe.
   ipcMain.handle('lan:mcpInfo', () => ({ ...mcpLaunch(), bridgeOn: getSettings().agentBridge }))
 
@@ -1230,6 +1297,7 @@ if (!app.requestSingleInstanceLock()) {
     wirePtyEvents()
     syncAgentBridge()
     syncLan()
+    void ensureLinkHost().sync()
     ensureJobScheduler().start()
     tray = createTray({
       onShow: showMainWindow,
@@ -1262,6 +1330,7 @@ app.on('before-quit', () => {
   jobScheduler?.stop()
   agentBridge?.stop()
   lanNode?.stop()
+  void linkHost?.stop()
   ptyManager.killAll()
   log.info('quitting')
 })

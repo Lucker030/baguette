@@ -1,7 +1,7 @@
 import '../test-utils/jsdom-env'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { AppSettings, LanState } from '@shared/types'
+import type { AppSettings, LanState, LinkState } from '@shared/types'
 import { useApp } from '../store/sessions'
 import { DevicesPanel } from './DevicesPanel'
 
@@ -27,9 +27,26 @@ const lanState = (over: Partial<LanState['status']> = {}): LanState => ({
   ]
 })
 
+const linkState = (over: Partial<LinkState> = {}): LinkState => ({
+  enabled: true,
+  status: { running: true, address: '192.168.0.121', port: 47620, fingerprint: 'ab'.repeat(32), connections: 1, recent: [] },
+  interfaces: [{ name: 'Ethernet', address: '192.168.0.121', netmask: '255.255.255.0', cidr: '192.168.0.121/24' }],
+  configured: '',
+  requests: [],
+  devices: [
+    { id: 'vm', name: 'claude-vm', fingerprint: 'cd12:...', pairedAt: 1, lastSeen: Date.now(), lastIp: '192.168.0.241', allowed: ['claude:personal'] }
+  ],
+  accounts: [
+    { key: 'claude:default', provider: 'claude', label: 'default', locked: false },
+    { key: 'claude:personal', provider: 'claude', label: 'Personal', locked: false },
+    { key: 'claude:account', provider: 'claude', label: '科研', locked: true }
+  ],
+  ...over
+})
+
 let api: Record<string, ReturnType<typeof vi.fn>>
 
-function mount(enabled: boolean, state = lanState()): void {
+function mount(enabled: boolean, state = lanState(), link = linkState()): void {
   api = {
     getLanState: vi.fn().mockResolvedValue(state),
     onLanChanged: vi.fn().mockReturnValue(() => {}),
@@ -43,10 +60,16 @@ function mount(enabled: boolean, state = lanState()): void {
     startLanPairing: vi.fn(),
     cancelLanPairing: vi.fn(),
     listLanTabs: vi.fn().mockResolvedValue({ tabs: [] }),
-    writeClipboardText: vi.fn()
+    writeClipboardText: vi.fn(),
+    getLinkState: vi.fn().mockResolvedValue(link),
+    onLinkChanged: vi.fn().mockReturnValue(() => {}),
+    approveLinkPairing: vi.fn().mockResolvedValue(undefined),
+    denyLinkPairing: vi.fn().mockResolvedValue(undefined),
+    revokeLinkDevice: vi.fn().mockResolvedValue(true),
+    setLinkAllowed: vi.fn().mockResolvedValue(linkState())
   }
   ;(window as unknown as { api: unknown }).api = api
-  useApp.setState({ settings: { lanEnabled: enabled, lanDeviceName: '' } as AppSettings })
+  useApp.setState({ settings: { lanEnabled: enabled, lanDeviceName: '', linkEnabled: link.enabled, lanInterface: '' } as AppSettings })
   render(<DevicesPanel />)
 }
 
@@ -83,5 +106,43 @@ describe('DevicesPanel', () => {
     )
     // agy rejects flags after the server name.
     expect(screen.getByText(/^agy mcp add/).textContent).toMatch(/^agy mcp add --env ELECTRON_RUN_AS_NODE=1 baguette "/)
+  })
+
+  it('baguette-link: the competition account is shown locked and cannot be ticked', async () => {
+    mount(true)
+    const locked = (await screen.findByText(/科研/)).closest('label')!.querySelector('input')!
+    expect(locked.disabled).toBe(true)
+    expect(locked.checked).toBe(false)
+    const personal = screen.getByText('Personal').closest('label')!.querySelector('input')!
+    expect(personal.checked).toBe(true)
+    fireEvent.click(screen.getByText('default').closest('label')!.querySelector('input')!)
+    expect(api.setLinkAllowed).toHaveBeenCalledWith('vm', ['claude:personal', 'claude:default'])
+  })
+
+  const req = { id: 'r1', deviceName: 'claude-vm', clientFp: 'ef'.repeat(32), ip: '192.168.0.241', attempts: 0, expiresAt: Date.now() + 60_000 }
+
+  it('baguette-link: shows the code for the device to enter', async () => {
+    mount(true, lanState(), linkState({ requests: [{ ...req, code: '314159', state: 'code' }] }))
+    expect(await screen.findByText('314159')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '核准' })).toBeNull()
+  })
+
+  it('baguette-link: asks to approve once the device entered the code', async () => {
+    mount(true, lanState(), linkState({ requests: [{ ...req, code: '', state: 'awaiting_approval', approveBy: Date.now() + 60_000 }] }))
+    const approve = await screen.findByRole('button', { name: '核准' })
+    await act(async () => {
+      fireEvent.click(approve)
+    })
+    expect(api.approveLinkPairing).toHaveBeenCalledWith('r1')
+  })
+
+  it('baguette-link: revoking takes a second click', async () => {
+    mount(true)
+    fireEvent.click(await screen.findByRole('button', { name: '撤銷' }))
+    expect(api.revokeLinkDevice).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '確定撤銷' }))
+    })
+    expect(api.revokeLinkDevice).toHaveBeenCalledWith('vm')
   })
 })

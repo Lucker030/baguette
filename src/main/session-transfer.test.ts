@@ -20,6 +20,8 @@ function baseSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     autoApprove: {},
     lanEnabled: false,
     lanDeviceName: '',
+    lanInterface: '',
+    linkEnabled: false,
     setupCompleted: true,
     sidebarWidth: 240,
     sidebarCollapsed: false,

@@ -10,6 +10,8 @@ import type {
   Account,
   AccountProvider,
   AgyRemoteStatus,
+  LinkPairRequest,
+  LinkState,
   AppPaths,
   AppSettings,
   CreateScheduleInput,
@@ -109,6 +111,15 @@ const api = {
   /** The user clicked a notification: switch to that session. */
   onActivateRequest: (cb: (sessionId: string) => void): Unsubscribe =>
     subscribe('session:activateRequest', cb),
+
+  // baguette-link (main/link-host.ts)
+  getLinkState: (): Promise<LinkState> => ipcRenderer.invoke('link:state'),
+  approveLinkPairing: (id: string): Promise<void> => ipcRenderer.invoke('link:approve', id),
+  denyLinkPairing: (id: string): Promise<void> => ipcRenderer.invoke('link:deny', id),
+  revokeLinkDevice: (id: string): Promise<boolean> => ipcRenderer.invoke('link:revoke', id),
+  setLinkAllowed: (id: string, keys: string[]): Promise<LinkState> => ipcRenderer.invoke('link:setAllowed', id, keys),
+  onLinkChanged: (cb: (s: LinkState) => void): Unsubscribe => subscribe('link:changed', cb),
+  onLinkPairRequest: (cb: (r: LinkPairRequest) => void): Unsubscribe => subscribe('link:pairRequest', cb),
 
   // 內網裝置 (main/lan.ts)
   getLanState: (): Promise<LanState> => ipcRenderer.invoke('lan:state'),

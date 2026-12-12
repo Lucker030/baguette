@@ -80,11 +80,23 @@ function defaults(): AppSettings {
     // Off until the user turns it on: it opens a port to the whole LAN.
     lanEnabled: false,
     lanDeviceName: '',
+    lanInterface: '',
+    // Off until the user turns it on, like lanEnabled.
+    linkEnabled: false,
     // A fresh install: the wizard opens on first launch.
     setupCompleted: false,
     sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
     sidebarCollapsed: false
   }
+}
+
+/** A dotted IPv4 address, else '' (= automatic). 0.0.0.0 is not an interface. */
+export function cleanIPv4(v: unknown): string {
+  if (typeof v !== 'string') return ''
+  const s = v.trim()
+  const parts = s.split('.')
+  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) return ''
+  return s === '0.0.0.0' ? '' : s
 }
 
 /** Clamp to SIDEBAR_WIDTH_MIN..MAX; anything non-numeric falls back to the default. */
@@ -213,6 +225,8 @@ function load(): AppSettings {
       autoApprove: normalizeAutoApprove(parsed.autoApprove),
       lanEnabled: parsed.lanEnabled === true,
       lanDeviceName: cleanDeviceName(parsed.lanDeviceName),
+      lanInterface: cleanIPv4(parsed.lanInterface),
+      linkEnabled: parsed.linkEnabled === true,
       // Absent = a settings file from before the wizard existed: that user
       // has been using the app already, so don't put the wizard in their way.
       setupCompleted: parsed.setupCompleted === undefined ? true : parsed.setupCompleted === true,
@@ -270,6 +284,8 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   if (typeof patch?.checkUpdatesOnLaunch === 'boolean') next.checkUpdatesOnLaunch = patch.checkUpdatesOnLaunch
   if (typeof patch?.lanEnabled === 'boolean') next.lanEnabled = patch.lanEnabled
   if (typeof patch?.lanDeviceName === 'string') next.lanDeviceName = cleanDeviceName(patch.lanDeviceName)
+  if (typeof patch?.lanInterface === 'string') next.lanInterface = cleanIPv4(patch.lanInterface)
+  if (typeof patch?.linkEnabled === 'boolean') next.linkEnabled = patch.linkEnabled
   if (typeof patch?.setupCompleted === 'boolean') next.setupCompleted = patch.setupCompleted
   if (typeof patch?.sidebarWidth === 'number') next.sidebarWidth = clampSidebarWidth(patch.sidebarWidth)
   if (typeof patch?.sidebarCollapsed === 'boolean') next.sidebarCollapsed = patch.sidebarCollapsed

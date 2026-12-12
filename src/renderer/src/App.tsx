@@ -62,6 +62,16 @@ export default function App(): JSX.Element {
     }
   }, [pushToast])
 
+  // A baguette-link device asks to pair: its code is shown in 內網裝置.
+  useEffect(
+    () =>
+      window.api.onLinkPairRequest((r) => {
+        useApp.getState().setView('devices')
+        pushToast(`${r.deviceName} 請求配對（配對碼 ${r.code}）`)
+      }),
+    [pushToast]
+  )
+
   // Coming back to the window means the active tab has been seen.
   useEffect(() => {
     const onFocus = (): void => {

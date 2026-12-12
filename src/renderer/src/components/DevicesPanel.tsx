@@ -5,6 +5,7 @@ import { useApp } from '../store/sessions'
 import { PROVIDER_UI } from '../providerUi'
 import { LibraryHeader } from './LibraryHeader'
 import { Toggle } from './Toggle'
+import { LinkSection } from './LinkSection'
 
 const BTN =
   'rounded-md border border-line px-3 py-1.5 text-xs text-txt-dim hover:bg-bg-hover hover:text-txt-base disabled:cursor-not-allowed disabled:opacity-40'
@@ -623,6 +624,8 @@ export function DevicesPanel(): JSX.Element {
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         <div className="max-w-2xl space-y-7">
           <AgyRemoteSection />
+
+          <LinkSection />
 
           {!enabled && (
             <div

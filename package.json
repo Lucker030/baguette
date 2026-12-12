@@ -24,13 +24,15 @@
     "@homebridge/node-pty-prebuilt-multiarch": "^0.14.1",
     "@noble/curves": "1.9.7",
     "@xterm/addon-unicode11": "^0.8.0",
-    "@xterm/headless": "^5.5.0"
+    "@xterm/headless": "^5.5.0",
+    "multicast-dns": "^7.2.5"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.0",
     "@types/jsdom": "^27.0.0",
+    "@types/multicast-dns": "^7.2.4",
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",

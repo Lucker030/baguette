@@ -35,6 +35,8 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
     autoApprove: {},
     lanEnabled: false,
     lanDeviceName: '',
+    lanInterface: '',
+    linkEnabled: false,
     terminalFontSize: 13,
     checkUpdatesOnLaunch: true,
     runtimePrefs: {},

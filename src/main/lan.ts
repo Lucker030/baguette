@@ -24,6 +24,7 @@ import {
   pairingSecret,
   sessionKeys
 } from './lan-crypto'
+import { broadcastOf, sameSubnet, type LanCandidate } from './net-iface'
 
 // LAN control: baguette instances on the same network find each other, pair
 // with a 6-digit code, and then let an AI on one PC drive agent-bridge tabs
@@ -103,6 +104,15 @@ export interface LanDeps {
   port?: number
   /** Tests: false keeps UDP discovery off. */
   discovery?: boolean
+  /**
+   * The LAN interface to serve on (net-iface.ts pickLanAddress). The TCP
+   * server binds to that address only — it used to bind 0.0.0.0, which on
+   * the user's PCs also exposed it on Tailscale, Hyper-V and the NAS link —
+   * and discovery only broadcasts there and only listens to that subnet.
+   * null = no usable interface: LAN control stays off with an error. Tests
+   * leave it out and get the old any-interface behaviour on localhost.
+   */
+  bindTo?: () => LanCandidate | null
 }
 
 /** An error from the other side (or about it), with the HTTP-style status the bridge uses. */
@@ -432,6 +442,8 @@ class Session {
 export class LanNode extends EventEmitter {
   private state: LanState
   private server: Server | null = null
+  /** The interface it is bound to (undefined = any: tests only). */
+  private iface: LanCandidate | undefined
   private udp: UdpSocket | null = null
   private announceTimer: NodeJS.Timeout | null = null
   private port = 0
@@ -460,9 +472,17 @@ export class LanNode extends EventEmitter {
   async start(): Promise<void> {
     if (this.server) return
     this.error = undefined
+    const iface = this.deps.bindTo ? this.deps.bindTo() : undefined
+    if (iface === null) {
+      this.error = '找不到可用的內網介面（內網裝置 → 介面）'
+      this.emit('changed')
+      throw new Error('no LAN interface to bind to')
+    }
+    this.iface = iface
+    const host = iface?.address ?? '0.0.0.0'
     const server = createServer((sock) => void this.accept(sock))
     try {
-      this.port = await listen(server, this.deps.port ?? LAN_PORT)
+      this.port = await listen(server, this.deps.port ?? LAN_PORT, host)
     } catch (e) {
       // Taken (another program, or a second instance in tests): any port
       // works, since discovery announces the real one — only a manually
@@ -473,10 +493,10 @@ export class LanNode extends EventEmitter {
         throw e
       }
       this.deps.log.warn(`lan: port ${LAN_PORT} in use, using a random one`)
-      this.port = await listen(server, 0)
+      this.port = await listen(server, 0, host)
     }
     this.server = server
-    this.deps.log.info(`lan: listening on port ${this.port} as ${this.state.deviceId}`)
+    this.deps.log.info(`lan: listening on ${host}:${this.port} as ${this.state.deviceId}`)
     if (this.deps.discovery !== false) this.startDiscovery()
     this.emit('changed')
   }
@@ -507,7 +527,7 @@ export class LanNode extends EventEmitter {
       deviceId: this.state.deviceId,
       deviceName: this.deps.deviceName(),
       port: this.running ? this.port : undefined,
-      addresses: this.running ? localAddresses() : [],
+      addresses: this.running ? (this.iface ? [this.iface.address] : localAddresses()) : [],
       pairing: this.pairing ? { code: this.pairing.code, expiresAt: this.pairing.expiresAt } : null,
       error: this.error
     }
@@ -1027,7 +1047,8 @@ export class LanNode extends EventEmitter {
     const udp = this.udp
     if (!udp) return
     const msg = this.datagram(t)
-    for (const addr of broadcastAddresses()) {
+    const only = this.iface ? broadcastOf(this.iface) : null
+    for (const addr of only ? [only] : broadcastAddresses()) {
       udp.send(msg, DISCOVERY_PORT, addr, (e) => e && this.deps.log.warn(`lan discovery send to ${addr}: ${e.message}`))
     }
   }
@@ -1040,6 +1061,9 @@ export class LanNode extends EventEmitter {
       return
     }
     if (m.app !== 'baguette' || m.id === this.state.deviceId) return
+    // Bound to one interface: devices on other networks (Tailscale, Hyper-V)
+    // are not discovered there either.
+    if (this.iface && !sameSubnet(address, this.iface)) return
     const id = str(m.id, 64)
     const port = Number(m.port)
     if (!id || !Number.isInteger(port) || port <= 0 || port > 65535) return
@@ -1061,11 +1085,11 @@ export class LanNode extends EventEmitter {
   }
 }
 
-function listen(server: Server, port: number): Promise<number> {
+function listen(server: Server, port: number, host: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (e: Error): void => reject(e)
     server.once('error', onError)
-    server.listen(port, '0.0.0.0', () => {
+    server.listen(port, host, () => {
       server.off('error', onError)
       const addr = server.address()
       resolve(typeof addr === 'object' && addr ? addr.port : port)

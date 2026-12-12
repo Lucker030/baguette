@@ -256,3 +256,32 @@ describe('broadcastAddresses', () => {
     expect(out.sort()).toEqual(['192.168.0.255', '255.255.255.255'])
   })
 })
+
+describe('interface binding', () => {
+  const base = (bindTo: () => { name: string; address: string; netmask: string; cidr: string } | null) =>
+    new LanNode({
+      store: { load: () => ({ deviceId: 'id-x', peers: [] }), save: () => {} },
+      deviceName: () => 'X',
+      version: 'test',
+      exec: async () => ({}),
+      log: quiet,
+      port: 0,
+      discovery: false,
+      bindTo
+    })
+
+  it('listens only on the chosen address', async () => {
+    const n = base(() => ({ name: 'lo', address: '127.0.0.1', netmask: '255.0.0.0', cidr: '127.0.0.1/8' }))
+    nodes.push(n)
+    await n.start()
+    expect(n.status().addresses).toEqual(['127.0.0.1'])
+  })
+
+  it('stays off with an error when there is no LAN interface, instead of binding 0.0.0.0', async () => {
+    const n = base(() => null)
+    nodes.push(n)
+    await expect(n.start()).rejects.toThrow(/no LAN interface/)
+    expect(n.status().running).toBe(false)
+    expect(n.status().error).toMatch(/內網介面/)
+  })
+})

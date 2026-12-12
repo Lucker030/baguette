@@ -208,6 +208,9 @@ interface AppState {
   setAutoApprove: (provider: Provider, enabled: boolean) => Promise<void>
   setLanEnabled: (enabled: boolean) => Promise<void>
   setLanDeviceName: (name: string) => Promise<void>
+  setLinkEnabled: (enabled: boolean) => Promise<void>
+  /** '' = automatic. */
+  setLanInterface: (address: string) => Promise<void>
 
   // Setup wizard, palette, sidebar
   openSetup: () => void
@@ -1122,6 +1125,16 @@ export const useApp = create<AppState>((set, get) => {
 
   setLanDeviceName: async (name) => {
     const settings = await window.api.updateSettings({ lanDeviceName: name })
+    set({ settings })
+  },
+
+  setLinkEnabled: async (enabled) => {
+    const settings = await window.api.updateSettings({ linkEnabled: enabled })
+    set({ settings })
+  },
+
+  setLanInterface: async (address) => {
+    const settings = await window.api.updateSettings({ lanInterface: address })
     set({ settings })
   },
 

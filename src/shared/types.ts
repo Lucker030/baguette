@@ -195,6 +195,14 @@ export interface AppSettings {
   /** How this PC is shown to the others; empty = the computer name. */
   lanDeviceName: string
   /**
+   * The LAN interface (an IPv4 address of this PC) that 內網裝置 and
+   * baguette-link listen on; '' = pick a private address automatically
+   * (net-iface.ts). Never 0.0.0.0.
+   */
+  lanInterface: string
+  /** baguette-link server (main/link-server.ts): nodes' Claude Code reach chosen tabs over MCP. */
+  linkEnabled: boolean
+  /**
    * The setup wizard has been finished or skipped. False only on a fresh
    * install; a settings file written before this field existed counts as
    * done, so existing users aren't interrupted by it.
@@ -299,6 +307,69 @@ export interface LanStatus {
 export interface LanState {
   status: LanStatus
   devices: LanDevice[]
+}
+
+// ---- baguette-link (main/link-*.ts, docs/link-protocol.md) ----
+
+export interface LinkInterface {
+  name: string
+  address: string
+  netmask: string
+  cidr: string
+}
+
+export interface LinkPairRequest {
+  id: string
+  deviceName: string
+  clientFp: string
+  ip: string
+  /** Shown while the device has yet to enter it; '' afterwards. */
+  code: string
+  state: 'code' | 'awaiting_approval' | 'approved' | 'denied' | 'locked' | 'expired' | 'collected'
+  attempts: number
+  expiresAt: number
+  approveBy?: number
+}
+
+export interface LinkDeviceView {
+  id: string
+  name: string
+  /** Short client-certificate fingerprint. */
+  fingerprint: string
+  pairedAt: number
+  lastSeen: number
+  lastIp: string
+  /** Account keys (`claude:personal`, `codex:default`) this device may use. */
+  allowed: string[]
+}
+
+export interface LinkAccountOption {
+  key: string
+  provider: string
+  label: string
+  /** The competition account: shown, never selectable (main/link-policy.ts). */
+  locked: boolean
+}
+
+export interface LinkServerStatusView {
+  running: boolean
+  address?: string
+  port?: number
+  fingerprint: string
+  connections: number
+  recent: { at: number; device: string; tool: string; status: string }[]
+  error?: string
+}
+
+export interface LinkState {
+  enabled: boolean
+  status: LinkServerStatusView
+  interfaces: LinkInterface[]
+  /** settings.lanInterface ('' = auto). */
+  configured: string
+  requests: LinkPairRequest[]
+  devices: LinkDeviceView[]
+  accounts: LinkAccountOption[]
 }
 
 /** How an AI CLI launches the MCP server (main/mcp.ts) with this baguette's own exe. */
