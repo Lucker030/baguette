@@ -64,12 +64,12 @@ describe('LinkMcp', () => {
     expect((await call('list_tabs')).structuredContent).toEqual({ host: null, tabs: [] })
   })
 
-  it('sees only allowed accounts — never the competition account or shell, even if listed', async () => {
+  it('sees only allowed accounts (科研 too when ticked) — never shell, even if listed', async () => {
     const { call } = setup(['claude:personal', 'codex:default', 'claude:account', 'shell:default'])
     const tabs = (await call('list_tabs')).structuredContent.tabs as { tab: string; status: string; kind: string; account_alias: string }[]
-    expect(tabs.map((t) => t.tab)).toEqual(['s1', 's3'])
+    expect(tabs.map((t) => t.tab)).toEqual(['s1', 's2', 's3'])
     expect(tabs[0]).toEqual({ tab: 's1', name: 'B 的 Claude', account_alias: 'Personal', kind: 'claude', status: 'idle' })
-    expect(tabs[1].status).toBe('busy')
+    expect(tabs[2].status).toBe('busy')
   })
 
   it('send → task id, get_result → done', async () => {

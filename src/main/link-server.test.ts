@@ -139,7 +139,7 @@ describe('link server over TLS', () => {
     expect(r.body).toMatchObject({ name: 'baguette', protocol_version: 1, min_protocol_version: 1 })
   })
 
-  it('pairs, then the device works through MCP: allowed tab yes, competition tab never', async () => {
+  it('pairs, then the device works through MCP: allowed tabs only, 科研 once ticked', async () => {
     const cert = generateSelfSigned('vm')
     const p = await pair(cert)
     expect(p.body.status).toBe('approved')
@@ -150,7 +150,7 @@ describe('link server over TLS', () => {
     // New device: sees nothing.
     expect((await tool(cert, p.token!, 'list_tabs')).structuredContent).toEqual({ host: null, tabs: [] })
     const dev = store.list()[0]
-    store.setAllowed(dev.id, ['claude:personal', 'claude:account'])
+    store.setAllowed(dev.id, ['claude:personal'])
     const tabs = (await tool(cert, p.token!, 'list_tabs')).structuredContent.tabs as { tab: string }[]
     expect(tabs.map((t) => t.tab)).toEqual(['s1'])
 
@@ -161,6 +161,9 @@ describe('link server over TLS', () => {
       result: 'echo: ping'
     })
     expect((await tool(cert, p.token!, 'send', { tab: 's2', prompt: 'x' })).isError).toBe(true)
+    store.setAllowed(dev.id, ['claude:personal', 'claude:account'])
+    const both = (await tool(cert, p.token!, 'list_tabs')).structuredContent.tabs as { tab: string }[]
+    expect(both.map((t) => t.tab)).toEqual(['s1', 's2'])
     expect(server.status().recent.length).toBeGreaterThan(0)
   })
 

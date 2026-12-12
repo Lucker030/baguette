@@ -347,7 +347,7 @@ export interface LinkAccountOption {
   key: string
   provider: string
   label: string
-  /** The competition account: shown, never selectable (main/link-policy.ts). */
+  /** On the hard exclusion lists in main/link-policy.ts: shown, never selectable. */
   locked: boolean
 }
 

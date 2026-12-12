@@ -2,18 +2,27 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { COMPETITION_EMAIL_SHA256, CompetitionGuard, accountKey, claudeEmail, emailHash, mayUse } from './link-policy'
+import { COMPETITION_ACCOUNT_IDS, COMPETITION_EMAIL_SHA256, CompetitionGuard, accountKey, claudeEmail, emailHash, mayUse } from './link-policy'
 
 const noEmail = (): undefined => undefined
+const listed = new Set([emailHash('team@example.com')])
+const listedIds = new Set(['account'])
+const guardFor = (email: string | undefined): CompetitionGuard => new CompetitionGuard(() => email, 30_000, Date.now, listed, listedIds)
 
-describe('CompetitionGuard', () => {
-  it('blocks the competition account id whatever its email', () => {
-    const g = new CompetitionGuard(noEmail)
-    expect(g.blocked({ provider: 'claude', id: 'account' })).toBe(true)
+describe('built-in lists (since 1.0.9)', () => {
+  it('are empty: the 科研 account is an ordinary account', () => {
+    expect(COMPETITION_ACCOUNT_IDS.size).toBe(0)
+    expect(COMPETITION_EMAIL_SHA256.size).toBe(0)
+    const g = new CompetitionGuard(() => 'team@example.com')
+    expect(g.blocked({ provider: 'claude', id: 'account' })).toBe(false)
+    expect(g.blocked({ provider: 'claude', id: 'personal', configDir: 'c:/x' })).toBe(false)
   })
+})
 
-  const listed = new Set([emailHash('team@example.com')])
-  const guardFor = (email: string | undefined): CompetitionGuard => new CompetitionGuard(() => email, 30_000, Date.now, listed)
+describe('CompetitionGuard (with lists)', () => {
+  it('blocks a listed account id whatever its email', () => {
+    expect(guardFor(undefined).blocked({ provider: 'claude', id: 'account' })).toBe(true)
+  })
 
   it('blocks a login whose email is on the list, under any account id, case-insensitively', () => {
     expect(guardFor('Team@Example.com ').blocked({ provider: 'claude', id: 'personal', configDir: 'c:/x' })).toBe(true)
@@ -32,7 +41,7 @@ describe('CompetitionGuard', () => {
   it('never blocks a non-Claude account', () => {
     const g = new CompetitionGuard(() => {
       throw new Error('must not read an email for codex')
-    })
+    }, 30_000, Date.now, listed, listedIds)
     expect(g.blocked({ provider: 'codex', id: 'account' })).toBe(false)
   })
 
@@ -45,7 +54,8 @@ describe('CompetitionGuard', () => {
         return 'a@b.c'
       },
       1000,
-      () => now
+      () => now,
+      listed
     )
     g.blocked({ provider: 'claude', id: 'p', configDir: 'd' })
     g.blocked({ provider: 'claude', id: 'p', configDir: 'd' })
@@ -56,9 +66,10 @@ describe('CompetitionGuard', () => {
   })
 })
 
-describe('emailHash vs the real list', () => {
-  it('the listed hash is a lowercase sha256 of a lowercased email (format check)', () => {
-    for (const h of COMPETITION_EMAIL_SHA256) expect(h).toMatch(/^[0-9a-f]{64}$/)
+describe('emailHash', () => {
+  it('is a lowercase sha256 of the trimmed, lowercased email', () => {
+    expect(emailHash(' A@B.c ')).toBe(emailHash('a@b.c'))
+    expect(emailHash('a@b.c')).toMatch(/^[0-9a-f]{64}$/)
   })
 })
 
@@ -87,8 +98,13 @@ describe('mayUse', () => {
     expect(mayUse(g, ['claude:default'], { provider: 'codex' })).toBe(false)
   })
 
-  it('never allows the competition account, even when listed', () => {
-    expect(mayUse(g, ['claude:account'], { provider: 'claude', accountId: 'account' })).toBe(false)
+  it('the 科研 account follows the device list like any other', () => {
+    expect(mayUse(g, [], { provider: 'claude', accountId: 'account' })).toBe(false)
+    expect(mayUse(g, ['claude:account'], { provider: 'claude', accountId: 'account' })).toBe(true)
+  })
+
+  it('an account on the exclusion lists is refused even when ticked', () => {
+    expect(mayUse(guardFor(undefined), ['claude:account'], { provider: 'claude', accountId: 'account' })).toBe(false)
   })
 
   it('never allows shell tabs', () => {

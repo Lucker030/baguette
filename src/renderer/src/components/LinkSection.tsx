@@ -169,7 +169,7 @@ function DeviceRow({ d, accounts, now }: { d: LinkDeviceView; accounts: LinkAcco
               <label
                 key={a.key}
                 className={`flex items-center gap-1.5 ${a.locked ? 'cursor-not-allowed text-txt-dim' : 'cursor-pointer'}`}
-                title={a.locked ? '競賽帳號：程式內寫死永遠不開放，無法勾選' : a.key}
+                title={a.locked ? '此帳號在程式內被排除（link-policy.ts），無法勾選' : a.key}
               >
                 <input
                   type="checkbox"

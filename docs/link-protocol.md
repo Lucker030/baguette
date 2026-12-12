@@ -232,11 +232,12 @@ indistinguishable on purpose; also unknown `task_id`), `busy`,
 - Granted **per device, per account**: a device may use tabs whose account is
   on its list (`claude:personal`, `codex:default`, …). A new device has an
   empty list and sees nothing.
-- **The competition account is excluded in code** (`link-policy.ts`): a Claude
-  account whose id is `account`, or whose signed-in email hashes to an entry
-  of `COMPETITION_EMAIL_SHA256`. Its tabs are filtered out of `list_tabs`,
-  `send`, `tail` and before a queued task starts; the GUI shows its checkbox
-  locked. No setting turns this off.
+- **Hard exclusion in code** (`link-policy.ts`): a Claude account whose id is
+  in `COMPETITION_ACCOUNT_IDS`, or whose signed-in email hashes to an entry of
+  `COMPETITION_EMAIL_SHA256`, is filtered out of `list_tabs`, `send`, `tail`
+  and before a queued task starts; the GUI shows its checkbox locked. No setting
+  turns this off. **Both lists are empty since 1.0.9** (the user's choice): the
+  科研 account is an ordinary account, reachable only when ticked for a device.
 - Checks run on every call, against the tab's account *at that moment*: a
   tab switched to another account changes visibility at once.
 

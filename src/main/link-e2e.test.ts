@@ -159,7 +159,7 @@ run('baguette-link (Go) ↔ link server (TS)', () => {
     expect(main.store.list().map((d) => d.name)).toEqual(['e2e-vm'])
   }, 60_000)
 
-  it('drives MCP: nothing visible until allowed, then send → get_result; competition tab never', async () => {
+  it('drives MCP: nothing visible until allowed, then send → get_result; 科研 only once ticked', async () => {
     const s = new McpSession('baguette')
     try {
       const init = (await s.call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } }))
@@ -169,7 +169,7 @@ run('baguette-link (Go) ↔ link server (TS)', () => {
       s.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
       expect((await s.tool('list_tabs')).structuredContent).toEqual({ host: 'main-pc', tabs: [] })
 
-      main.store.setAllowed(main.store.list()[0].id, ['claude:personal', 'claude:account'])
+      main.store.setAllowed(main.store.list()[0].id, ['claude:personal'])
       const tabs = (await s.tool('list_tabs')).structuredContent!.tabs as { tab: string }[]
       expect(tabs.map((t) => t.tab)).toEqual(['s1'])
 
@@ -182,6 +182,9 @@ run('baguette-link (Go) ↔ link server (TS)', () => {
       }
       expect(res).toMatchObject({ status: 'done', result: 'main-pc answers: hello from the VM' })
       expect((await s.tool('send', { tab: 's2', prompt: 'x' })).isError).toBe(true)
+      main.store.setAllowed(main.store.list()[0].id, ['claude:personal', 'claude:account'])
+      expect(((await s.tool('list_tabs')).structuredContent!.tabs as { tab: string }[]).map((t) => t.tab)).toEqual(['s1', 's2'])
+      main.store.setAllowed(main.store.list()[0].id, ['claude:personal'])
       expect(((await s.tool('tail', { tab: 's1', n: 3 })).structuredContent!.lines as string[]).length).toBe(3)
     } finally {
       s.close()
