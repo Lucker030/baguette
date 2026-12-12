@@ -55,15 +55,20 @@ func configDir() (string, error) {
 	return filepath.Join(home, ".config", "baguette-link"), nil
 }
 
+// ensureDir creates the current profile's directory; it and the config
+// dir above it are 0700.
 func ensureDir() (string, error) {
-	d, err := configDir()
+	d, err := dataDir()
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return "", err
 	}
-	_ = os.Chmod(d, 0o700)
+	base, _ := configDir()
+	for _, x := range []string{base, filepath.Join(base, "hosts"), d} {
+		_ = os.Chmod(x, 0o700)
+	}
 	return d, nil
 }
 
@@ -82,7 +87,7 @@ func writePrivate(name string, data []byte) error {
 }
 
 func readPrivate(name string) ([]byte, error) {
-	d, err := configDir()
+	d, err := dataDir()
 	if err != nil {
 		return nil, err
 	}
@@ -106,10 +111,17 @@ func loadConfig() (*Config, error) {
 	if c.ServerFP == "" || c.Host == "" {
 		return nil, errNotPaired
 	}
-	if c.McpName == "" {
-		c.McpName = "baguette"
-	}
+	// The profile name IS the MCP server name.
+	c.McpName = profile
 	return &c, nil
+}
+
+// loadConfigOf reads another profile's config without switching to it.
+func loadConfigOf(name string) (*Config, error) {
+	prev := profile
+	profile = name
+	defer func() { profile = prev }()
+	return loadConfig()
 }
 
 func saveConfig(c *Config) error {
@@ -178,7 +190,7 @@ func shortFP(fp string) string {
 }
 
 func removeConfig() error {
-	d, err := configDir()
+	d, err := dataDir()
 	if err != nil {
 		return err
 	}

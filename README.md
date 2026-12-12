@@ -45,7 +45,19 @@ install -m 755 baguette-link-linux-amd64 ~/.local/bin/baguette-link
 baguette-link pair      # baguette → 內網裝置 會跳出配對碼，輸入後按「核准」
 ```
 
-配對完會自動 `claude mcp add --scope user baguette -- baguette-link mcp`。接著在 baguette 勾選這台可用的帳號；要免確認可在節點的 `settings.json` 加 `"mcp__baguette__*"`。其他指令：`status`、`unpair`、`update`。
+配對完會自動 `claude mcp add --scope user baguette -- baguette-link mcp --as baguette`。接著在 baguette 勾選這台可用的帳號；要免確認可在節點的 `settings.json` 加 `"mcp__baguette__*"`。其他指令：`status`、`unpair`、`update`。
+
+一台節點可以配對多台 baguette，每台是獨立的 MCP server，各自撤銷：
+
+```sh
+baguette-link pair --host 192.168.0.121 --as baguette-main   # 主電腦
+baguette-link pair --host 192.168.0.124 --as baguette-idle   # 閒置電腦
+baguette-link status                                         # 兩台都列出來
+```
+
+工具就是 `mcp__baguette-main__send`、`mcp__baguette-idle__send`……，allowlist 各加一行 `"mcp__baguette-main__*"`、`"mcp__baguette-idle__*"`。
+
+**從 Claude Duet 用**：節點的 Claude Code 開 Remote Control 常駐，Duet 連到那個 session，就能用上面的工具叫內網每一台 baguette 裡的分頁。任務是非同步的（`send` 立刻回 task_id，之後 `get_result`），長任務不會讓 Duet 那邊卡住。
 
 ## 開發
 

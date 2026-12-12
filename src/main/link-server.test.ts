@@ -148,7 +148,7 @@ describe('link server over TLS', () => {
     expect(JSON.stringify(store.list())).not.toContain(p.token!)
 
     // New device: sees nothing.
-    expect((await tool(cert, p.token!, 'list_tabs')).structuredContent).toEqual({ tabs: [] })
+    expect((await tool(cert, p.token!, 'list_tabs')).structuredContent).toEqual({ host: null, tabs: [] })
     const dev = store.list()[0]
     store.setAllowed(dev.id, ['claude:personal', 'claude:account'])
     const tabs = (await tool(cert, p.token!, 'list_tabs')).structuredContent.tabs as { tab: string }[]

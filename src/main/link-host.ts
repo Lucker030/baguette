@@ -92,6 +92,7 @@ export class LinkHost {
       guard: this.guard,
       queue: this.queue,
       version: deps.version,
+      hostname: os.hostname(),
       audit: (e) => this.audit.write(e)
     })
     this.server = new LinkServer({

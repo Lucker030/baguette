@@ -61,7 +61,7 @@ describe('LinkMcp', () => {
 
   it('a new device sees nothing', async () => {
     const { call } = setup([])
-    expect((await call('list_tabs')).structuredContent).toEqual({ tabs: [] })
+    expect((await call('list_tabs')).structuredContent).toEqual({ host: null, tabs: [] })
   })
 
   it('sees only allowed accounts — never the competition account or shell, even if listed', async () => {

@@ -37,6 +37,12 @@ export interface McpDeps {
   guard: CompetitionGuard
   queue: LinkTaskQueue
   version: string
+  /**
+   * Which PC this is. A node is often paired with several baguettes (one MCP
+   * server each) and the AI driving it — e.g. from Claude Duet — has to tell
+   * them apart.
+   */
+  hostname?: string
   audit(entry: Record<string, unknown>): void
 }
 
@@ -156,9 +162,11 @@ export class LinkMcp {
           return rpcResult(id, {
             protocolVersion: MCP_VERSIONS.includes(asked) ? asked : MCP_VERSIONS[0],
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: 'baguette', version: this.deps.version },
+            serverInfo: { name: 'baguette', version: this.deps.version, ...(this.deps.hostname ? { title: `baguette on ${this.deps.hostname}` } : {}) },
             instructions:
-              'Tools to use AI tabs running inside baguette on another PC. list_tabs → send(tab, prompt) → poll get_result(task_id). Tasks are asynchronous.'
+              `Tools to use AI tabs running inside baguette on ${this.deps.hostname ? `the PC "${this.deps.hostname}"` : 'another PC'}. ` +
+              'list_tabs → send(tab, prompt) → poll get_result(task_id). Tasks are asynchronous. ' +
+              'Other baguette PCs, if paired, are separate MCP servers with their own tabs.'
           })
         }
         case 'ping':
@@ -193,7 +201,7 @@ export class LinkMcp {
             status: t.active || this.deps.queue.pending(t.id) > 0 ? 'busy' : 'idle'
           }))
           audit({ status: 'ok', count: tabs.length })
-          return ok({ tabs })
+          return ok({ host: this.deps.hostname ?? null, tabs })
         }
         case 'send': {
           const tab = this.resolveTab(args.tab, ctx)

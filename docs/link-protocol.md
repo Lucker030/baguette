@@ -249,18 +249,32 @@ Never the token.
 
 ## 9. baguette-link CLI
 
+A node can be paired with **several baguettes** (e.g. the main PC and the
+idle PC). Each pairing is a *profile* with its own pins, token and client
+certificate, registered with Claude Code as its own MCP server named after the
+profile — tools `mcp__<profile>__list_tabs` etc. The first pairing is called
+`baguette`; later ones `baguette-<server hostname>` unless `--as` names them.
+Pairing the same baguette again (same server fingerprint) reuses its profile.
+
 | Command | Does |
 |---|---|
-| `pair [--host H[:P]] [--name N] [--no-register]` | discover → pair → save → `claude mcp add --scope user baguette -- <abs path of baguette-link> mcp` |
-| `mcp` | stdio MCP proxy (pinning, mDNS re-discovery, reconnect with backoff) |
-| `status` | paired host, fingerprint prefix, reachability, latency |
-| `unpair` | revoke on baguette, delete local config, `claude mcp remove --scope user baguette` |
+| `pair [--host H[:P]] [--as NAME] [--name DEVICE] [--no-register]` | discover → pair → save → `claude mcp add --scope user NAME -- <abs path of baguette-link> mcp --as NAME` |
+| `mcp --as NAME` | stdio MCP proxy for that profile (pinning, mDNS re-discovery, reconnect with backoff). `--as` may be left out when there is one profile |
+| `status [--as NAME]` | every profile (or one): host, fingerprint prefix, reachability, latency |
+| `unpair [--as NAME \| --all]` | revoke on that baguette, delete the profile, `claude mcp remove --scope user NAME` |
 | `update` | latest GitHub Release of `Lucker030/baguette`, verify `SHA256SUMS`, replace itself |
 | `version` | |
 
 Config: `~/.config/baguette-link/` (Linux, macOS) or `%APPDATA%\baguette-link\`
-(Windows); directory 0700, files 0600: `config.json` (host, port, server
-fingerprint, device id, device name), `token` , `client.crt`, `client.key`.
+(Windows), one directory per profile under `hosts/<NAME>/`; directories 0700,
+files 0600: `config.json` (host, port, server fingerprint, device id, device
+name), `token`, `client.crt`, `client.key`. A pairing made before profiles
+existed (files directly in the config directory) is moved to `hosts/<its MCP
+name>/` on first run.
+
+The `initialize` reply's `instructions` and `serverInfo.title`, and
+`list_tabs`' `host` field, name the baguette PC, so an AI holding several of
+these servers can tell them apart.
 
 Release assets (attached to the same `v*` release as the baguette installer,
 so the in-app updater's `/releases/latest` keeps working):

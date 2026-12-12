@@ -26,7 +26,7 @@ func selfPath() string {
 }
 
 func mcpAddArgs(name string) []string {
-	return []string{"claude", "mcp", "add", "--scope", "user", name, "--", selfPath(), "mcp"}
+	return []string{"claude", "mcp", "add", "--scope", "user", name, "--", selfPath(), "mcp", "--as", name}
 }
 
 func runClaude(args ...string) (string, error) {
@@ -60,7 +60,7 @@ func registerWithClaude(name string) error {
 	exists, ours := registeredHere(name)
 	if exists && !ours {
 		fmt.Printf("An MCP server named %q already exists and is not baguette-link (on a PC running baguette it is the app's own).\n", name)
-		fmt.Printf("Left it alone. Pair again with --mcp-name baguette-remote, or register by hand:\n  %s\n",
+		fmt.Printf("Left it alone. Pair again with --as baguette-remote, or register by hand:\n  %s\n",
 			strings.Join(mcpAddArgs("baguette-remote"), " "))
 		return nil
 	}

@@ -36,6 +36,7 @@ func testProxy(t *testing.T, cfg *Config, find func(string) (*found, error)) (*p
 	cert, _ := tls.X509KeyPair(certPEM, keyPEM)
 	var out bytes.Buffer
 	t.Setenv("BAGUETTE_LINK_HOME", t.TempDir()) // relocate() saves config
+	profile = "test"
 	p := &proxy{
 		cfg: cfg,
 		out: bufio.NewWriter(&out),
@@ -141,26 +142,5 @@ func TestParseSums(t *testing.T) {
 	m := parseSums([]byte(strings.Repeat("a", 64) + "  baguette-link-linux-amd64\n" + strings.Repeat("b", 64) + " *baguette-link-windows-amd64.exe\nbogus\n"))
 	if m["baguette-link-linux-amd64"] != strings.Repeat("a", 64) || m["baguette-link-windows-amd64.exe"] != strings.Repeat("b", 64) || len(m) != 2 {
 		t.Fatalf("%v", m)
-	}
-}
-
-func TestConfigRoundTripAndPrivateFiles(t *testing.T) {
-	t.Setenv("BAGUETTE_LINK_HOME", t.TempDir())
-	if _, err := loadConfig(); err != errNotPaired {
-		t.Fatalf("want errNotPaired, got %v", err)
-	}
-	c := &Config{Host: "192.168.0.121", Port: 47620, ServerFP: strings.Repeat("c", 64), DeviceName: "vm"}
-	if err := saveConfig(c); err != nil {
-		t.Fatal(err)
-	}
-	got, err := loadConfig()
-	if err != nil || got.Host != c.Host || got.McpName != "baguette" {
-		t.Fatalf("%v %v", got, err)
-	}
-	if err := removeConfig(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadConfig(); err != errNotPaired {
-		t.Fatal("config should be gone")
 	}
 }

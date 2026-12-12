@@ -14,10 +14,10 @@ var version = "dev"
 const usage = `baguette-link — use baguette's AI tabs from this machine's Claude Code
 
 Usage:
-  baguette-link pair [--host IP[:PORT]] [--name NAME] [--mcp-name NAME] [--no-register]
-  baguette-link mcp        (run by Claude Code; stdio MCP server)
-  baguette-link status
-  baguette-link unpair
+  baguette-link pair [--host IP[:PORT]] [--as NAME] [--name DEVICE] [--no-register]
+  baguette-link mcp --as NAME   (run by Claude Code; stdio MCP server)
+  baguette-link status [--as NAME]
+  baguette-link unpair [--as NAME | --all]
   baguette-link update
   baguette-link version
 `

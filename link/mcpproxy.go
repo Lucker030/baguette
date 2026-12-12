@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -41,7 +42,13 @@ type proxy struct {
 	sleep     func(time.Duration)
 }
 
-func cmdMcp(_ []string) error {
+func cmdMcp(args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	as := fs.String("as", "", "which paired baguette (needed when there are several)")
+	_ = fs.Parse(args)
+	if err := useProfile(*as); err != nil {
+		return err
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		return err

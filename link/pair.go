@@ -26,7 +26,8 @@ func cmdPair(args []string) error {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
 	host := fs.String("host", "", "baguette address, host[:port] (default: find it with mDNS)")
 	name := fs.String("name", "", "how this device is shown in baguette (default: hostname)")
-	mcpName := fs.String("mcp-name", "baguette", "name to register with `claude mcp add` (tools appear as mcp__<name>__*)")
+	as := fs.String("as", "", "name for this baguette here: the MCP server name, tools appear as mcp__<name>__* (default: baguette, or baguette-<host> when another is paired)")
+	mcpName := fs.String("mcp-name", "", "same as --as (older name)")
 	noRegister := fs.Bool("no-register", false, "do not run `claude mcp add`")
 	_ = fs.Parse(args)
 
@@ -68,6 +69,14 @@ func cmdPair(args []string) error {
 			protocolAdvice(map[string]any{"server_protocol": float64(hello.Protocol), "min_protocol": float64(hello.MinProto)}))
 	}
 	serverFP := probe.observedFP()
+	want := *as
+	if want == "" {
+		want = *mcpName
+	}
+	pname, err := chooseProfileName(want, serverFP, hello.Hostname)
+	if err != nil {
+		return err
+	}
 	if target.FP != "" && target.FP != serverFP {
 		return errors.New("the certificate on that address differs from the one mDNS announced; refusing")
 	}
@@ -163,6 +172,7 @@ func cmdPair(args []string) error {
 		return errors.New("the pairing request expired; start again")
 	}
 
+	profile = pname
 	if err := writePrivate("client.crt", certPEM); err != nil {
 		return err
 	}
@@ -174,20 +184,46 @@ func cmdPair(args []string) error {
 	}
 	cfg := &Config{
 		Host: target.Host, Port: target.Port, ServerFP: serverFP, ServerName: hello.Hostname,
-		DeviceID: grant.DeviceID, DeviceName: devName, McpName: *mcpName, PairedAt: time.Now().UTC(),
+		DeviceID: grant.DeviceID, DeviceName: devName, McpName: pname, PairedAt: time.Now().UTC(),
 	}
 	if err := saveConfig(cfg); err != nil {
 		return err
 	}
-	d, _ := configDir()
-	fmt.Printf("Paired with %s. Saved in %s.\n", hello.Hostname, d)
+	d, _ := dataDir()
+	fmt.Printf("Paired with %s as %q. Saved in %s.\n", hello.Hostname, pname, d)
 	fmt.Println("In baguette → 內網裝置, tick which accounts this device may use (it sees none until you do).")
 
 	if *noRegister {
-		fmt.Printf("Register it yourself with:\n  %s\n", strings.Join(mcpAddArgs(*mcpName), " "))
+		fmt.Printf("Register it yourself with:\n  %s\n", strings.Join(mcpAddArgs(pname), " "))
 		return nil
 	}
-	return registerWithClaude(*mcpName)
+	return registerWithClaude(pname)
+}
+
+// chooseProfileName: the name asked for; else the profile already paired
+// with this same baguette (pairing again replaces it); else a new default.
+func chooseProfileName(want, serverFP, serverHostname string) (string, error) {
+	if want != "" {
+		return want, validProfileName(want)
+	}
+	list, err := profiles()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range list {
+		if c, err := loadConfigOf(p); err == nil && c.ServerFP == serverFP {
+			return p, nil
+		}
+	}
+	name := defaultProfileName(serverHostname, list)
+	taken := map[string]bool{}
+	for _, p := range list {
+		taken[p] = true
+	}
+	for i := 2; taken[name]; i++ {
+		name = fmt.Sprintf("%s-%d", defaultProfileName(serverHostname, list), i)
+	}
+	return name, nil
 }
 
 func pairErr(err error) error {
