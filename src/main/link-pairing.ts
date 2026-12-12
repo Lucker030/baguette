@@ -182,7 +182,16 @@ export class LinkPairing extends EventEmitter {
   approve(id: string): void {
     const r = this.reqs.get(id)
     if (!r || r.state !== 'awaiting_approval') throw new PairError(409, 'nothing to approve (code not verified yet, or already finished)')
-    r.grant = this.deps.grant({ deviceName: r.deviceName, clientFp: r.clientFp, ip: r.ip })
+    // Leave 'awaiting_approval' BEFORE granting: grant() stores the device and
+    // fires 'changed', and a listener that approves whatever is awaiting must
+    // not see this request still awaiting (it would be granted twice).
+    r.state = 'approved'
+    try {
+      r.grant = this.deps.grant({ deviceName: r.deviceName, clientFp: r.clientFp, ip: r.ip })
+    } catch (e) {
+      r.state = 'awaiting_approval'
+      throw e
+    }
     this.end(r, 'approved')
   }
 

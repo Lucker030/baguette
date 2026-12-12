@@ -193,7 +193,10 @@ export function LinkSection(): JSX.Element {
   const { settings, setLinkEnabled } = useApp()
   const [state, setState] = useState<LinkState | null>(null)
   const [now, setNow] = useState(Date.now())
-  const enabled = settings?.linkEnabled ?? false
+  // Main's own view wins: it is what the server is actually doing, and the
+  // store's settings copy can lag a change made elsewhere (another window, an
+  // AI through the bridge).
+  const enabled = state?.enabled ?? settings?.linkEnabled ?? false
 
   useEffect(() => {
     void window.api.getLinkState().then(setState)

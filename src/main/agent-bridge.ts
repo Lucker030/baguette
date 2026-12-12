@@ -350,6 +350,27 @@ export function dropInputBox(lines: string[]): string[] {
   return out
 }
 
+/**
+ * Whether the bottom of a tab's screen is a dialog waiting for a choice
+ * (folder trust, a tool permission, a y/n) rather than an input box.
+ *
+ * baguette-link types a remote prompt and presses Enter. Into a dialog that
+ * Enter is an ANSWER — it picks the highlighted option, which for Claude
+ * Code's permission prompt is "Yes" — so a link device could approve a
+ * command it was never allowed to run. Verified on the QA run: a prompt sent
+ * to a tab showing the trust dialog dismissed it and the CLI quit. Link
+ * tasks refuse to type while this is true; the user answers in baguette.
+ */
+export function waitingOnChoice(lines: string[]): boolean {
+  const tail = lines.slice(-14).join('\n')
+  return (
+    /Enter to confirm|Esc to (?:cancel|exit)|Do you want to (?:proceed|make this edit|create|run|allow)|trust (?:this folder|the files)/i.test(tail) ||
+    /^\s*[❯>›]\s*1\.\s*Yes\b/im.test(tail) ||
+    /\((?:y\/n|Y\/n|y\/N)\)\s*$/m.test(tail) ||
+    /^\s*Allow\b.*\?\s*$/im.test(tail)
+  )
+}
+
 export type Route =
   | { kind: BridgeKind; id?: string; device?: string }
   | { kind: 'devices' }
@@ -1131,6 +1152,21 @@ export class AgentBridge {
       { owner: 'link', allowWrite: true, label: 'link' }
     )) as { reply?: string; settled?: boolean }
     return { result: r.reply ?? '', settled: r.settled === true }
+  }
+
+  /** The tab's screen bottom is a dialog (see waitingOnChoice); link tasks must not type into it. */
+  async waitingOnChoice(id: string): Promise<boolean> {
+    this.syncFromPty()
+    const t = this.tabs.get(id)
+    if (!t) return false
+    return waitingOnChoice(await this.screen(t, 20))
+  }
+
+  /** Whether the tab's CLI has exited (or the tab is gone). */
+  tabExited(id: string): boolean {
+    this.syncFromPty()
+    const t = this.tabs.get(id)
+    return !t || t.exited
   }
 
   async tailLines(id: string, n: number): Promise<string[]> {

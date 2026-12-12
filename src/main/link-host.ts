@@ -9,7 +9,7 @@ import { LinkMcp, type LinkTabInfo } from './link-mcp'
 import { CompetitionGuard, LINK_KINDS, accountKey } from './link-policy'
 import { LINK_PORT, LinkServer, PROTOCOL_VERSION } from './link-server'
 import { LinkStore, type Sealer } from './link-store'
-import { LinkTaskQueue } from './link-tasks'
+import { LinkTaskQueue, TaskError } from './link-tasks'
 import { lanCandidates, pickLanAddress } from './net-iface'
 
 // Assembles baguette-link for the app: store, policy, queue, MCP, HTTPS
@@ -60,10 +60,15 @@ export class LinkHost {
           const ctx = mcpCtxOf(deviceId)
           return ctx ? this.mcp.check(tab, ctx) : 'not_found'
         },
-        run: (tab, prompt) => {
-          const b = this.deps.bridge()
-          if (!b) throw new Error('agent bridge unavailable')
-          return b.runPrompt(tab, prompt)
+        run: async (tab, prompt) => {
+          const b = this.bridgeOrThrow()
+          // Never type into a dialog: Enter would answer it (agent-bridge.ts waitingOnChoice).
+          if (await b.waitingOnChoice(tab)) {
+            throw new TaskError('tab_waiting', 'the tab is waiting on a choice (folder trust / permission / y-n); answer it in baguette, then send again')
+          }
+          const r = await b.runPrompt(tab, prompt)
+          if (b.tabExited(tab)) throw new TaskError('tab_exited', 'the tab’s CLI exited while working on this', r.result)
+          return r
         }
       },
       {

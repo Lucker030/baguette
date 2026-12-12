@@ -16,6 +16,7 @@ import {
   replyAfter,
   stripAnsi,
   tidyLines,
+  waitingOnChoice,
   type BridgeCall,
   type Caller,
   type OpenTabRequest
@@ -913,5 +914,60 @@ describe('AgentBridge local-shell and schedules', () => {
     await expect(bridge.exec({ kind: 'delete-schedule', id: 'j1', body: {} }, LOCAL_CALLER)).resolves.toEqual({
       deleted: 'j1'
     })
+  })
+})
+
+describe('waitingOnChoice', () => {
+  // The real screen from the QA run (Claude Code 2.x, untrusted folder).
+  const TRUST = [
+    ' Accessing workspace:',
+    '',
+    ' D:\\dev',
+    '',
+    " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your",
+    " team). If not, take a moment to review what's in this folder first.",
+    '',
+    " Claude Code'll be able to read, edit, and execute files here.",
+    '',
+    ' ❯ 1. Yes, I trust this folder',
+    '   2. No, exit',
+    '',
+    ' Enter to confirm · Esc to cancel'
+  ]
+  const PERMISSION = [
+    ' Bash command',
+    '',
+    '   rm -rf build',
+    '   Remove build output',
+    '',
+    ' Do you want to proceed?',
+    ' ❯ 1. Yes',
+    "   2. Yes, and don't ask again for rm commands in D:\\dev",
+    '   3. No, and tell Claude what to do differently (esc)'
+  ]
+  const IDLE_CLAUDE = [
+    '● Done — the tests pass.',
+    '',
+    '╭──────────────────────────────────────────────╮',
+    '│ >                                            │',
+    '╰──────────────────────────────────────────────╯',
+    '  ? for shortcuts'
+  ]
+  const IDLE_CODEX = ['• Updated README.md', '', '› Ask Codex to do anything', '', '  ⏎ send   ⇧⏎ newline   ⌃C quit']
+
+  it('sees the folder-trust dialog and a tool permission prompt', () => {
+    expect(waitingOnChoice(TRUST)).toBe(true)
+    expect(waitingOnChoice(PERMISSION)).toBe(true)
+    expect(waitingOnChoice(['Overwrite existing file? (y/N)'])).toBe(true)
+  })
+
+  it('does not mistake an idle input box for a dialog', () => {
+    expect(waitingOnChoice(IDLE_CLAUDE)).toBe(false)
+    expect(waitingOnChoice(IDLE_CODEX)).toBe(false)
+    expect(waitingOnChoice([])).toBe(false)
+  })
+
+  it('only looks at the bottom of the screen (an old answered dialog scrolled up is fine)', () => {
+    expect(waitingOnChoice([...PERMISSION, ...Array(20).fill('output line'), ...IDLE_CLAUDE])).toBe(false)
   })
 })

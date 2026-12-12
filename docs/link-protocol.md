@@ -214,12 +214,18 @@ produced output and then been quiet for 8 s; one hour at most (`timeout`).
 A prompt starting with `!` or `/` is refused (`invalid_argument`): those are
 shell escapes and slash commands, not prompts.
 
+A task never types into a tab whose screen ends in a dialog — folder trust, a
+tool permission, a y/n question — because its Enter would *answer* that
+dialog (for a permission prompt: "Yes"). It fails with `tab_waiting` instead;
+the user answers the dialog in baguette. A tab whose CLI exits while working
+gives `tab_exited`, with what it printed as `result`.
+
 Tasks are kept in memory for 24 h (at most 200 per device) and only the
 device that created a task can read it. A baguette restart forgets them.
 
 Error codes: `not_found` (no such tab *or not allowed* — the two are
 indistinguishable on purpose; also unknown `task_id`), `busy`,
-`invalid_argument`, `tab_exited`, `tab_busy`, `timeout`, `internal`.
+`invalid_argument`, `tab_exited`, `tab_busy`, `tab_waiting`, `timeout`, `internal`.
 
 ## 7. Permissions
 

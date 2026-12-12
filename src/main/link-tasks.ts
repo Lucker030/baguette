@@ -32,7 +32,9 @@ export interface LinkTask {
 export class TaskError extends Error {
   constructor(
     readonly code: string,
-    message: string
+    message: string,
+    /** What the tab printed before it failed, kept as the task's result. */
+    readonly partial?: string
   ) {
     super(message)
   }
@@ -176,6 +178,7 @@ export class LinkTaskQueue {
       const code = e instanceof TaskError ? e.code : 'internal'
       task.status = 'error'
       task.error = { code, message: (e as Error).message }
+      if (e instanceof TaskError && e.partial !== undefined) task.result = e.partial
     }
     task.finishedAt = this.now()
     this.changed(task)

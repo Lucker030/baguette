@@ -122,3 +122,23 @@ describe('LinkPairing', () => {
     expect(v.grant).toBeUndefined()
   })
 })
+
+describe('LinkPairing re-entrancy', () => {
+  it('a change listener that approves whatever is awaiting grants exactly once', () => {
+    const grants: string[] = []
+    const p: LinkPairing = new LinkPairing({
+      serverFp: () => SERVER_FP,
+      grant: (r) => {
+        grants.push(r.deviceName)
+        p.emit('changed') // what the real store + server do
+        return { deviceId: 'd', token: 't' }
+      }
+    })
+    p.on('changed', () => {
+      for (const r of p.list()) if (r.state === 'awaiting_approval') p.approve(r.id)
+    })
+    const s = p.start('vm', CLIENT_FP, 'ip')
+    client(p, s.request_id, s.nonce, codeOf(p, s.request_id)).confirm()
+    expect(grants).toEqual(['vm'])
+  })
+})
