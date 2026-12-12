@@ -70,6 +70,35 @@ function registryPath(): string[] {
 }
 
 /**
+ * A PATH value for a child process: this process's own PATH first, then any
+ * directory the registry's current user + machine PATH has gained since the
+ * app started. Tabs used to inherit the startup snapshot, so after the setup
+ * wizard installed Node.js, the next 「安裝」 tab still could not find npm until
+ * baguette was restarted. Pure so it can be tested; `livePath()` feeds it.
+ */
+export function mergePath(current: string, extra: string[], sep = delimiter): string {
+  const have = current.split(sep).filter(Boolean)
+  const seen = new Set(have.map((d) => d.toLowerCase()))
+  for (const d of extra) {
+    if (d && !seen.has(d.toLowerCase())) {
+      seen.add(d.toLowerCase())
+      have.push(d)
+    }
+  }
+  return have.join(sep)
+}
+
+/** The env key holding PATH (Windows keeps it as `Path`; keys are case-insensitive there). */
+export function pathKey(env: NodeJS.ProcessEnv): string {
+  return Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+}
+
+/** process PATH + the registry's current PATH (see mergePath). */
+export function livePath(env: NodeJS.ProcessEnv = process.env): string {
+  return mergePath(env[pathKey(env)] ?? '', registryPath())
+}
+
+/**
  * Minimal cross-platform `which`: resolve an executable name against PATH
  * (this process's, plus on Windows the registry's current one — see
  * registryPath).

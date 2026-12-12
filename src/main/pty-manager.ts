@@ -13,7 +13,9 @@ import {
   resolveClaudeLaunch,
   resolveLaunch,
   claudeCredentialsPath,
-  claudeProjectDirectory
+  claudeProjectDirectory,
+  livePath,
+  pathKey
 } from './providers'
 
 /**
@@ -321,6 +323,9 @@ export class PtyManager extends EventEmitter {
       env.CLAUDE_CONFIG_DIR = opts.claudeConfigDir
     }
     if (accountEnv) env[accountEnv.name] = accountEnv.dir
+    // A CLI installed while baguette runs (the setup wizard's own installs)
+    // must be reachable from the next tab without restarting the app.
+    env[pathKey(env)] = livePath(env)
 
     // node-pty throws synchronously for an unreadable cwd or a file that isn't
     // a valid executable. Letting that escape rejects the session:create IPC,

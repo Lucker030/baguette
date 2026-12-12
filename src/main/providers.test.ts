@@ -254,3 +254,22 @@ describe('claudeProjectDirectory', () => {
     expect(await claudeProjectDirectory('D:\\baguette')).toBe(join(homedir(), '.claude', 'projects', 'D--baguette'))
   })
 })
+
+describe('mergePath / pathKey', () => {
+  it('appends registry dirs the process PATH lacks, case-insensitively, keeping order', async () => {
+    const { mergePath } = await import('./providers')
+    expect(mergePath('C:/a;C:/B', ['c:/b', 'C:/nodejs', '', 'C:/nodejs'], ';')).toBe('C:/a;C:/B;C:/nodejs')
+  })
+
+  it('works from an empty PATH', async () => {
+    const { mergePath } = await import('./providers')
+    expect(mergePath('', ['C:/x'], ';')).toBe('C:/x')
+  })
+
+  it('finds Windows-style `Path` so a merged copy does not leave two keys', async () => {
+    const { pathKey } = await import('./providers')
+    expect(pathKey({ Path: 'x' })).toBe('Path')
+    expect(pathKey({ PATH: 'x' })).toBe('PATH')
+    expect(pathKey({})).toBe('PATH')
+  })
+})

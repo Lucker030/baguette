@@ -233,9 +233,24 @@ describe('checkAuthStatus / checkEnvironment', () => {
     expect(by.npm).toMatchObject({ available: true, version: '10.9.0' })
     expect(by.git).toMatchObject({ available: false, install: 'winget install -e --id Git.Git' })
     expect(by.claude).toMatchObject({ available: true, version: '2.0.1 (Claude Code)', kind: 'cli' })
-    expect(by.codex).toMatchObject({ available: false, install: 'npm install -g @openai/codex' })
-    expect(by.antigravity.install).toBeUndefined()
+    expect(by.codex).toMatchObject({ available: false, install: 'npm.cmd install -g @openai/codex' })
+    expect(by.antigravity.install).toContain('antigravity.google/cli/install.ps1')
     // npm.cmd ran through cmd.exe, not directly.
     expect(calls.find((c) => c.args.join(' ').includes('npm.cmd'))?.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+  })
+})
+
+describe('INSTALL commands', () => {
+  it('never calls a bare `npm` (npm.ps1 is blocked by a Restricted execution policy)', async () => {
+    const { INSTALL } = await import('./setup')
+    for (const [id, v] of Object.entries(INSTALL)) {
+      if (v.install) expect(v.install, id).not.toMatch(/(^|[\s;&|])npm\s/)
+    }
+  })
+
+  it('gives every AI CLI, agy included, an install command', async () => {
+    const { INSTALL } = await import('./setup')
+    for (const id of ['claude', 'codex', 'copilot', 'antigravity'] as const) expect(INSTALL[id].install, id).toBeTruthy()
+    expect(INSTALL.antigravity.install).toContain('https://antigravity.google/cli/install.ps1')
   })
 })

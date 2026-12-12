@@ -26,7 +26,9 @@ vi.mock('./providers', () => ({
     return mockedResolved ? { ...mockedResolved, args } : null
   },
   claudeCredentialsPath: async () => null,
-  claudeProjectDirectory: async () => null
+  claudeProjectDirectory: async () => null,
+  livePath: (env: NodeJS.ProcessEnv) => env.PATH ?? env.Path ?? '',
+  pathKey: (env: NodeJS.ProcessEnv) => Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
 }))
 
 beforeEach(() => {

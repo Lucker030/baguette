@@ -243,7 +243,7 @@ export function SetupWizard(): JSX.Element {
         return (
           <div className="space-y-4">
             <p className="text-xs text-txt-dim">
-              「安裝」會開一個 Shell 分頁執行官方安裝指令，你可以看到進度和錯誤。AI CLI 要先有 Node.js（npm）。
+              「安裝」會開一個 Shell 分頁執行官方安裝指令，你可以看到進度和錯誤。Codex、Copilot 要先有 Node.js（npm）；Claude Code、Antigravity 用官方安裝程式，不需要 Node.js。裝完不必重開 baguette，按「重新偵測」即可。
             </p>
             {!env ? (
               <p className="text-sm text-txt-dim">偵測中…（第一次可能要等 WSL 啟動）</p>
@@ -264,7 +264,7 @@ export function SetupWizard(): JSX.Element {
         return (
           <div className="space-y-4">
             <p className="text-xs text-txt-dim">
-              「登入」會開一個該 CLI 的分頁，照畫面完成登入（Claude 會自動開瀏覽器）。Copilot、Antigravity 沒有可查詢的登入狀態，開分頁就知道。
+              「登入」會開一個該 CLI 的分頁，照畫面完成登入（Claude 會自動開瀏覽器）。Copilot、Antigravity 沒有可查詢的登入狀態：按「登入」開分頁，第一次執行會自己帶你登入（Antigravity 會開瀏覽器登 Google 帳號），看到輸入框就是登好了。
             </p>
             <ul className="space-y-1.5">
               {CLI_PROVIDERS.map((p) => {

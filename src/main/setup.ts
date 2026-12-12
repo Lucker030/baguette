@@ -182,16 +182,39 @@ function firstLine(r: CliResult): string | undefined {
 
 const NODE_INSTALL = 'winget install -e --id OpenJS.NodeJS.LTS'
 
-/** Official install commands (typed into a visible shell tab by the wizard). */
+/**
+ * An official `irm <url> | iex` installer, runnable from whichever shell the
+ * Shell tab turned out to be (pwsh, Windows PowerShell or cmd). Piping into
+ * iex is not blocked by the execution policy, but wrapping it in its own
+ * powershell.exe keeps it working when the tab fell back to cmd.
+ */
+function psInstaller(url: string): string {
+  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm ${url} | iex"`
+}
+
+/**
+ * Official install commands (typed into a visible shell tab by the wizard).
+ *
+ * npm is called as `npm.cmd`, never bare `npm`: in PowerShell a bare `npm`
+ * resolves to npm.ps1, which a fresh Windows (execution policy Restricted)
+ * refuses with "running scripts is disabled on this system" — the install
+ * error users hit. npm.cmd is not a script as far as PowerShell is concerned.
+ * Claude Code and agy use their vendors' native installers (no Node needed);
+ * both URLs checked to serve the script (antigravity.google/install.ps1,
+ * without /cli/, is a 404).
+ */
 export const INSTALL: Record<SetupToolId, { install?: string; installHint?: string }> = {
   node: { install: NODE_INSTALL },
   npm: { install: NODE_INSTALL, installHint: 'npm 隨 Node.js 一起安裝' },
   git: { install: 'winget install -e --id Git.Git' },
   winget: { installHint: '從 Microsoft Store 安裝或更新「應用程式安裝程式」（App Installer）' },
-  claude: { install: 'npm install -g @anthropic-ai/claude-code', installHint: '需要先裝 Node.js' },
-  codex: { install: 'npm install -g @openai/codex', installHint: '需要先裝 Node.js；也可以 winget install OpenAI.Codex' },
-  copilot: { install: 'npm install -g @github/copilot', installHint: '需要先裝 Node.js' },
-  antigravity: { installHint: '從 Antigravity 官方網站下載安裝（指令是 agy）' }
+  claude: { install: psInstaller('https://claude.ai/install.ps1'), installHint: '官方安裝程式，不需要 Node.js' },
+  codex: { install: 'npm.cmd install -g @openai/codex', installHint: '需要先裝 Node.js；也可以 winget install OpenAI.Codex' },
+  copilot: { install: 'npm.cmd install -g @github/copilot', installHint: '需要先裝 Node.js' },
+  antigravity: {
+    install: psInstaller('https://antigravity.google/cli/install.ps1'),
+    installHint: '官方安裝程式（指令是 agy），不需要 Node.js'
+  }
 }
 
 const LABELS: Record<SetupToolId, string> = {
