@@ -236,7 +236,7 @@ indistinguishable on purpose; also unknown `task_id`), `busy`,
   in `COMPETITION_ACCOUNT_IDS`, or whose signed-in email hashes to an entry of
   `COMPETITION_EMAIL_SHA256`, is filtered out of `list_tabs`, `send`, `tail`
   and before a queued task starts; the GUI shows its checkbox locked. No setting
-  turns this off. **Both lists are empty since 1.0.9** (the user's choice): the
+  turns this off. **Both lists are empty since 2026-12-12** (the user's choice): the
   科研 account is an ordinary account, reachable only when ticked for a device.
 - Checks run on every call, against the tab's account *at that moment*: a
   tab switched to another account changes visibility at once.

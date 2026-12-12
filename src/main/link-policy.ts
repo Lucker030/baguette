@@ -13,7 +13,7 @@ import { join } from 'node:path'
 //   the address itself is not in this public repo (catches the same login
 //   re-added under another id, or as the default account).
 //
-// Both lists are EMPTY since 1.0.9: the user wants the 科研 account (id
+// Both lists are EMPTY since 2026-12-12: the user wants the 科研 account (id
 // `account`) reachable like any other, i.e. only when ticked for a device.
 // To shut an account out again, add its id or email hash here.
 

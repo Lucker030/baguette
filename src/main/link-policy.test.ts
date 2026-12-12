@@ -9,7 +9,7 @@ const listed = new Set([emailHash('team@example.com')])
 const listedIds = new Set(['account'])
 const guardFor = (email: string | undefined): CompetitionGuard => new CompetitionGuard(() => email, 30_000, Date.now, listed, listedIds)
 
-describe('built-in lists (since 1.0.9)', () => {
+describe('built-in lists (empty since 2026-12-12)', () => {
   it('are empty: the 科研 account is an ordinary account', () => {
     expect(COMPETITION_ACCOUNT_IDS.size).toBe(0)
     expect(COMPETITION_EMAIL_SHA256.size).toBe(0)
